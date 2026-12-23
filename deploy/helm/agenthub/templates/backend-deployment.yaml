@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agenthub-backend
+spec:
+  replicas: {{ .Values.backend.replicas }}
+  selector:
+    matchLabels:
+      app: agenthub-backend
+  template:
+    metadata:
+      labels:
+        app: agenthub-backend
+    spec:
+      serviceAccountName: agenthub-backend
+      initContainers:
+        - name: db-migrate
+          image: {{ .Values.backend.image }}
+          command: ["alembic", "upgrade", "head"]
+          envFrom:
+            - secretRef:
+                name: {{ .Values.existingSecretName }}
+      containers:
+        - name: backend
+          image: {{ .Values.backend.image }}
+          ports:
+            - containerPort: {{ .Values.backend.port }}
+          env:
+            - name: APP_ENV
+              value: "production"
+            - name: SANDBOX_PROVIDER
+              value: {{ .Values.sandbox.provider | quote }}
+            - name: GKE_SANDBOX_NAMESPACE
+              value: {{ .Values.sandbox.namespace | quote }}
+            - name: GKE_SANDBOX_WARM_POOL
+              value: {{ .Values.sandbox.warmPool | quote }}
+            - name: STORAGE_BACKEND
+              value: {{ .Values.storage.backend | quote }}
+            - name: S3_BUCKET
+              value: {{ .Values.storage.bucket | quote }}
+            - name: S3_ENDPOINT_URL
+              value: {{ .Values.storage.endpointUrl | quote }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.existingSecretName }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.backend.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.backend.port }}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.backend.resources | nindent 12 }}

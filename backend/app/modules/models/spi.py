@@ -1,0 +1,107 @@
+from typing import Any, Protocol
+
+import httpx
+
+from app.core.exceptions import AppError
+
+
+class ModelProviderAdapter(Protocol):
+    provider_type: str
+
+    async def health_check(
+        self,
+        base_url: str | None,
+        secret: dict[str, Any],
+        extra_config: dict[str, Any],
+    ) -> bool: ...
+
+    def build_langchain_model(
+        self,
+        model_id: str,
+        base_url: str | None,
+        secret: dict[str, Any],
+        default_params: dict[str, Any],
+        extra_headers: dict[str, str],
+        extra_config: dict[str, Any],
+    ) -> Any: ...
+
+
+class OpenAICompatibleAdapter:
+    provider_type = "openai_compatible"
+
+    async def health_check(self, base_url: str | None, secret: dict[str, Any], extra_config: dict[str, Any]) -> bool:
+        url = (base_url or "https://api.openai.com/v1").rstrip("/") + "/models"
+        api_key = secret.get("api_key", "")
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(url, headers=headers)
+            return resp.status_code < 400
+
+    def build_langchain_model(self, model_id, base_url, secret, default_params, extra_headers, extra_config):
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=model_id,
+            api_key=secret.get("api_key", "dummy"),
+            base_url=base_url,
+            default_headers=extra_headers or None,
+            **default_params,
+        )
+
+
+class AnthropicAdapter:
+    provider_type = "anthropic"
+
+    async def health_check(self, base_url: str | None, secret: dict[str, Any], extra_config: dict[str, Any]) -> bool:
+        return bool(secret.get("api_key"))
+
+    def build_langchain_model(self, model_id, base_url, secret, default_params, extra_headers, extra_config):
+        from langchain_anthropic import ChatAnthropic
+
+        kwargs: dict[str, Any] = {
+            "model": model_id,
+            "api_key": secret.get("api_key", ""),
+            **default_params,
+        }
+        if base_url:
+            kwargs["base_url"] = base_url
+        return ChatAnthropic(**kwargs)
+
+
+class GoogleGenAIAdapter:
+    provider_type = "google_genai"
+
+    async def health_check(self, base_url: str | None, secret: dict[str, Any], extra_config: dict[str, Any]) -> bool:
+        return bool(secret.get("api_key"))
+
+    def build_langchain_model(self, model_id, base_url, secret, default_params, extra_headers, extra_config):
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        return ChatGoogleGenerativeAI(
+            model=model_id,
+            google_api_key=secret.get("api_key", ""),
+            **default_params,
+        )
+
+
+class ProviderRegistry:
+    def __init__(self) -> None:
+        self._adapters: dict[str, ModelProviderAdapter] = {}
+        self.register(OpenAICompatibleAdapter())
+        self.register(AnthropicAdapter())
+        self.register(GoogleGenAIAdapter())
+
+    def register(self, adapter: ModelProviderAdapter) -> None:
+        self._adapters[adapter.provider_type] = adapter
+
+    def get(self, provider_type: str) -> ModelProviderAdapter:
+        adapter = self._adapters.get(provider_type)
+        if not adapter:
+            raise AppError("PROVIDER_ERROR", f"Unsupported model provider_type: '{provider_type}'", 400)
+        return adapter
+
+    def list_types(self) -> list[str]:
+        return sorted(self._adapters.keys())
+
+
+provider_registry = ProviderRegistry()

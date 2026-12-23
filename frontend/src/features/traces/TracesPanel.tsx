@@ -1,0 +1,523 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  Brain,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Code2,
+  Coins,
+  Eye,
+  GitBranch,
+  Layers,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Wrench,
+  XCircle,
+} from "lucide-react";
+import { apiFetch } from "../../lib/api";
+
+interface TracesPanelProps {
+  tenantId: string;
+  initialTraceId?: string | null;
+}
+
+interface SpanNode {
+  id: string;
+  parent_span_id: string | null;
+  span_type: string;
+  name: string;
+  status: string;
+  model_name?: string | null;
+  input_payload?: any;
+  output_payload?: any;
+  has_offloaded_payload?: boolean;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  latency_ms?: number | null;
+  attributes?: Record<string, any>;
+  started_at: string;
+  ended_at?: string | null;
+  children: SpanNode[];
+  depth: number;
+}
+
+const SPAN_STYLE: Record<string, { bar: string; badge: string; icon: React.ReactNode; label: string }> = {
+  agent_loop: {
+    bar: "bg-violet-500/80",
+    badge: "bg-violet-500/15 text-violet-300 border-violet-500/30",
+    icon: <Layers className="w-3.5 h-3.5 text-violet-400" />,
+    label: "LOOP",
+  },
+  llm_generation: {
+    bar: "bg-indigo-500/85",
+    badge: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30",
+    icon: <Brain className="w-3.5 h-3.5 text-indigo-400" />,
+    label: "LLM",
+  },
+  tool_call: {
+    bar: "bg-amber-500/85",
+    badge: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+    icon: <Wrench className="w-3.5 h-3.5 text-amber-400" />,
+    label: "TOOL",
+  },
+  mcp_call: {
+    bar: "bg-orange-500/85",
+    badge: "bg-orange-500/15 text-orange-300 border-orange-500/30",
+    icon: <Wrench className="w-3.5 h-3.5 text-orange-400" />,
+    label: "MCP",
+  },
+  skill_load: {
+    bar: "bg-emerald-500/85",
+    badge: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
+    icon: <Sparkles className="w-3.5 h-3.5 text-emerald-400" />,
+    label: "SKILL",
+  },
+  subagent: {
+    bar: "bg-pink-500/85",
+    badge: "bg-pink-500/15 text-pink-300 border-pink-500/30",
+    icon: <GitBranch className="w-3.5 h-3.5 text-pink-400" />,
+    label: "SUBAGENT",
+  },
+};
+
+function buildSpanTree(spans: any[]): SpanNode[] {
+  const map = new Map<string, SpanNode>();
+  spans.forEach((s) => map.set(s.id, { ...s, children: [], depth: 0 }));
+
+  const roots: SpanNode[] = [];
+  map.forEach((node) => {
+    if (node.parent_span_id && map.has(node.parent_span_id)) {
+      map.get(node.parent_span_id)!.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  });
+
+  const flat: SpanNode[] = [];
+  function walk(nodes: SpanNode[], depth: number) {
+    for (const n of nodes) {
+      n.depth = depth;
+      flat.push(n);
+      walk(n.children, depth + 1);
+    }
+  }
+  walk(roots, 0);
+  return flat;
+}
+
+function FormattedPayloadCard({ title, payload, accent }: { title: string; payload: any; accent: string }) {
+  if (!payload || (typeof payload === "object" && Object.keys(payload).length === 0)) {
+    return (
+      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5">
+        <div className={`text-[11px] font-semibold uppercase tracking-wider mb-1.5 ${accent}`}>{title}</div>
+        <div className="text-xs text-zinc-600 italic">No payload recorded</div>
+      </div>
+    );
+  }
+
+  // Pretty render chat messages array if present
+  if (Array.isArray(payload.messages)) {
+    return (
+      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2.5">
+        <div className={`text-[11px] font-semibold uppercase tracking-wider ${accent}`}>{title}</div>
+        {payload.messages.map((m: any, idx: number) => (
+          <div key={idx} className="bg-zinc-900/80 border border-zinc-800 rounded-lg p-2.5 text-xs">
+            <span className="inline-block text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 mb-1.5">
+              {m.role || "message"}
+            </span>
+            <div className="text-zinc-200 whitespace-pre-wrap leading-relaxed">{String(m.content || "")}</div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  // Pretty render plain content string
+  if (typeof payload === "string" || typeof payload.content === "string") {
+    const text = typeof payload === "string" ? payload : payload.content;
+    return (
+      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2">
+        <div className={`text-[11px] font-semibold uppercase tracking-wider ${accent}`}>{title}</div>
+        <div className="text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed">{text}</div>
+      </div>
+    );
+  }
+
+  // Pretty key-value view
+  return (
+    <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2">
+      <div className={`text-[11px] font-semibold uppercase tracking-wider ${accent}`}>{title}</div>
+      <div className="space-y-1.5">
+        {Object.entries(payload).map(([k, v]) => (
+          <div key={k} className="bg-zinc-900/60 border border-zinc-800/70 rounded-lg px-2.5 py-2 text-xs">
+            <div className="text-[10px] font-mono text-zinc-400 mb-0.5">{k}</div>
+            <div className="text-zinc-200 font-mono whitespace-pre-wrap break-all">
+              {typeof v === "object" ? JSON.stringify(v, null, 2) : String(v)}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
+  const [traces, setTraces] = useState<any[]>([]);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [selectedDetail, setSelectedDetail] = useState<any>(null);
+  const [selectedSpan, setSelectedSpan] = useState<SpanNode | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<"preview" | "json">("preview");
+  const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+  const [offloadedData, setOffloadedData] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+
+  async function loadTraces() {
+    if (!tenantId) return;
+    setLoading(true);
+    try {
+      const qs = statusFilter ? `?status=${statusFilter}` : "";
+      const res = await apiFetch(`/traces${qs}`);
+      const items = res.items || [];
+      setTraces(items);
+      if (initialTraceId) {
+        await selectTrace(initialTraceId);
+      } else if (items.length > 0 && !selectedDetail) {
+        await selectTrace(items[0].id);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function selectTrace(traceId: string) {
+    setOffloadedData(null);
+    const detail = await apiFetch(`/traces/${traceId}`);
+    setSelectedDetail(detail);
+    const flat = buildSpanTree(detail.spans || []);
+    setSelectedSpan(flat[0] || null);
+  }
+
+  useEffect(() => {
+    setSelectedDetail(null);
+    setSelectedSpan(null);
+    loadTraces();
+  }, [tenantId, statusFilter, initialTraceId]);
+
+  const filteredTraces = useMemo(() => {
+    if (!search.trim()) return traces;
+    const q = search.toLowerCase();
+    return traces.filter(
+      (t) =>
+        t.name?.toLowerCase().includes(q) ||
+        t.input_preview?.toLowerCase().includes(q) ||
+        t.id?.toLowerCase().includes(q),
+    );
+  }, [traces, search]);
+
+  const flatSpans = useMemo(() => buildSpanTree(selectedDetail?.spans || []), [selectedDetail]);
+
+  // Compute waterfall timing scale
+  const timelineMeta = useMemo(() => {
+    if (!selectedDetail?.trace) return { startMs: 0, totalMs: 100 };
+    const startMs = new Date(selectedDetail.trace.started_at).getTime();
+    const totalMs = Math.max(
+      selectedDetail.trace.latency_ms || 0,
+      ...flatSpans.map((s) => (s.latency_ms || 0)),
+      100,
+    );
+    return { startMs, totalMs };
+  }, [selectedDetail, flatSpans]);
+
+  async function loadOffloadedPayload() {
+    if (!selectedDetail?.trace || !selectedSpan) return;
+    const data = await apiFetch(`/traces/${selectedDetail.trace.id}/spans/${selectedSpan.id}/payload`);
+    setOffloadedData(data);
+  }
+
+  return (
+    <div className="h-[calc(100vh-4.5rem)] flex flex-col gap-4">
+      {/* Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-zinc-100 flex items-center gap-2">
+            <Activity className="w-5 h-5 text-indigo-400" /> Trace 链式观测台
+          </h2>
+          <p className="text-xs text-zinc-400 mt-0.5">
+            类 Langfuse 调用链树形视图 · 时间轴瀑布流 · Token 与精确成本透视
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2.5" />
+            <input
+              className="bg-zinc-900 border border-zinc-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-zinc-100 w-52 focus:outline-none focus:border-indigo-500"
+              placeholder="搜索 Trace 名称 / 输入..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <select
+            className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-300"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+          >
+            <option value="">全部状态</option>
+            <option value="ok">成功 (ok)</option>
+            <option value="error">异常 (error)</option>
+          </select>
+          <button
+            onClick={loadTraces}
+            className="flex items-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs px-3 py-1.5 rounded-lg text-zinc-200"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> 刷新
+          </button>
+        </div>
+      </div>
+
+      {/* 3-Pane Langfuse Workbench */}
+      <div className="flex-1 grid grid-cols-12 gap-3 min-h-0">
+        {/* Pane 1: Trace List (3 cols) */}
+        <div className="col-span-12 lg:col-span-3 bg-zinc-900/60 border border-zinc-800/80 rounded-2xl flex flex-col min-h-0 overflow-hidden">
+          <div className="px-3.5 py-2.5 border-b border-zinc-800/80 text-[11px] font-medium text-zinc-400 flex justify-between">
+            <span>TRACES ({filteredTraces.length})</span>
+            <span>最新优先</span>
+          </div>
+          <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60">
+            {filteredTraces.map((t) => {
+              const active = selectedDetail?.trace?.id === t.id;
+              return (
+                <div
+                  key={t.id}
+                  onClick={() => selectTrace(t.id)}
+                  className={`p-3 cursor-pointer transition ${
+                    active ? "bg-indigo-500/10 border-l-2 border-l-indigo-400" : "hover:bg-zinc-800/40"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-zinc-100 truncate flex items-center gap-1.5">
+                      {t.status === "ok" ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      )}
+                      <span className="truncate">{t.name}</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-zinc-400 shrink-0">{t.latency_ms ?? 0}ms</span>
+                  </div>
+                  <div className="text-[11px] text-zinc-400 truncate mt-1">{t.input_preview || "(empty)"}</div>
+                  <div className="flex items-center gap-2 mt-2 text-[10px] text-zinc-500 font-mono">
+                    <span>{t.total_input_tokens}→{t.total_output_tokens} tok</span>
+                    <span>·</span>
+                    <span className="text-emerald-400/90">${Number(t.total_cost_usd || 0).toFixed(5)}</span>
+                  </div>
+                </div>
+              );
+            })}
+            {filteredTraces.length === 0 && (
+              <div className="p-8 text-center text-xs text-zinc-500">暂无 Trace，去「对话工作台」发一条消息即可生成。</div>
+            )}
+          </div>
+        </div>
+
+        {/* Pane 2: Call Chain Tree + Waterfall Timeline (4 cols) */}
+        <div className="col-span-12 lg:col-span-4 bg-zinc-900/60 border border-zinc-800/80 rounded-2xl flex flex-col min-h-0 overflow-hidden">
+          {selectedDetail?.trace ? (
+            <>
+              <div className="px-4 py-3 border-b border-zinc-800/80 bg-zinc-950/40">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-zinc-100 truncate">{selectedDetail.trace.name}</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                    {selectedDetail.trace.harness_type}
+                  </span>
+                </div>
+                <div className="flex items-center gap-3 mt-1.5 text-[11px] text-zinc-400 font-mono">
+                  <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {selectedDetail.trace.latency_ms ?? 0}ms</span>
+                  <span>{selectedDetail.trace.total_input_tokens + selectedDetail.trace.total_output_tokens} tok</span>
+                  <span className="text-emerald-400">${Number(selectedDetail.trace.total_cost_usd || 0).toFixed(5)}</span>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
+                {flatSpans.map((span, idx) => {
+                  const st = SPAN_STYLE[span.span_type] || SPAN_STYLE.tool_call;
+                  const isSel = selectedSpan?.id === span.id;
+                  const dur = Math.max(span.latency_ms || 12, 8);
+                  const rawOffset = Math.max(0, new Date(span.started_at).getTime() - timelineMeta.startMs);
+                  const offsetPct = Math.min(75, (rawOffset / timelineMeta.totalMs) * 100 || idx * 8);
+                  const widthPct = Math.max(10, Math.min(100 - offsetPct, (dur / timelineMeta.totalMs) * 100));
+                  const hasChildren = span.children.length > 0;
+                  const isCollapsed = collapsedIds[span.id];
+
+                  return (
+                    <div
+                      key={span.id}
+                      onClick={() => {
+                        setSelectedSpan(span);
+                        setOffloadedData(null);
+                      }}
+                      className={`group rounded-xl p-2 cursor-pointer transition border ${
+                        isSel
+                          ? "bg-indigo-500/15 border-indigo-500/50"
+                          : "bg-transparent border-transparent hover:bg-zinc-800/50"
+                      }`}
+                      style={{ marginLeft: `${span.depth * 18}px` }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {hasChildren ? (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setCollapsedIds((p) => ({ ...p, [span.id]: !p[span.id] }));
+                              }}
+                              className="text-zinc-500 hover:text-zinc-200"
+                            >
+                              {isCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                            </button>
+                          ) : (
+                            <span className="w-3.5 h-3.5 flex items-center justify-center text-zinc-700">└</span>
+                          )}
+                          {st.icon}
+                          <span className="text-xs font-medium text-zinc-100 truncate">{span.name}</span>
+                        </div>
+                        <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${st.badge}`}>
+                          {st.label}
+                        </span>
+                      </div>
+
+                      {/* Waterfall Gantt Bar */}
+                      <div className="mt-2 flex items-center gap-2">
+                        <div className="flex-1 h-2 bg-zinc-950 rounded-full overflow-hidden relative border border-zinc-800/80">
+                          <div
+                            className={`h-full rounded-full ${st.bar}`}
+                            style={{ marginLeft: `${offsetPct}%`, width: `${widthPct}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] font-mono text-zinc-400 w-12 text-right shrink-0">
+                          {span.latency_ms ?? 0}ms
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+                {flatSpans.length === 0 && (
+                  <div className="text-xs text-zinc-500 text-center py-8">该 Trace 暂无 Span 节点</div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-xs text-zinc-500">选择左侧 Trace 查看调用链</div>
+          )}
+        </div>
+
+        {/* Pane 3: Span Inspector (5 cols) */}
+        <div className="col-span-12 lg:col-span-5 bg-zinc-900/60 border border-zinc-800/80 rounded-2xl flex flex-col min-h-0 overflow-hidden">
+          {selectedSpan ? (
+            <>
+              {/* Inspector Header */}
+              <div className="px-4 py-3 border-b border-zinc-800/80 bg-zinc-950/40 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white truncate">{selectedSpan.name}</div>
+                  <div className="text-[10px] font-mono text-zinc-500 mt-0.5">
+                    span_id: {selectedSpan.id}
+                  </div>
+                </div>
+                <div className="flex bg-zinc-900 border border-zinc-800 rounded-lg p-0.5 text-[11px]">
+                  <button
+                    onClick={() => setInspectorTab("preview")}
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded-md transition ${
+                      inspectorTab === "preview" ? "bg-indigo-600 text-white" : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    <Eye className="w-3 h-3" /> Preview
+                  </button>
+                  <button
+                    onClick={() => setInspectorTab("json")}
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded-md transition ${
+                      inspectorTab === "json" ? "bg-indigo-600 text-white" : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    <Code2 className="w-3 h-3" /> Raw JSON
+                  </button>
+                </div>
+              </div>
+
+              {/* Metrics Strip */}
+              <div className="grid grid-cols-4 gap-2 px-4 py-2.5 border-b border-zinc-800/60 bg-zinc-950/20 text-[11px]">
+                <div className="bg-zinc-950/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5">
+                  <div className="text-zinc-500 text-[10px]">延迟</div>
+                  <div className="font-mono text-zinc-100 font-medium">{selectedSpan.latency_ms ?? 0} ms</div>
+                </div>
+                <div className="bg-zinc-950/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5">
+                  <div className="text-zinc-500 text-[10px]">Tokens (In/Out)</div>
+                  <div className="font-mono text-zinc-100 font-medium">
+                    {selectedSpan.input_tokens} / {selectedSpan.output_tokens}
+                  </div>
+                </div>
+                <div className="bg-zinc-950/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5">
+                  <div className="text-zinc-500 text-[10px] flex items-center gap-1"><Coins className="w-2.5 h-2.5" /> 费用</div>
+                  <div className="font-mono text-emerald-400 font-medium">${Number(selectedSpan.cost_usd || 0).toFixed(6)}</div>
+                </div>
+                <div className="bg-zinc-950/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5">
+                  <div className="text-zinc-500 text-[10px]">模型 / 类型</div>
+                  <div className="font-mono text-indigo-300 font-medium truncate">
+                    {selectedSpan.model_name || selectedSpan.span_type}
+                  </div>
+                </div>
+              </div>
+
+              {/* Inspector Body */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                {selectedSpan.has_offloaded_payload && !offloadedData && (
+                  <button
+                    onClick={loadOffloadedPayload}
+                    className="w-full text-xs bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 py-2 rounded-xl"
+                  >
+                    该 Span Payload 超过 64KB 已卸载至对象存储，点击加载完整内容
+                  </button>
+                )}
+
+                {inspectorTab === "preview" ? (
+                  <>
+                    <FormattedPayloadCard
+                      title="Input"
+                      payload={offloadedData?.input ?? selectedSpan.input_payload}
+                      accent="text-sky-400"
+                    />
+                    <FormattedPayloadCard
+                      title="Output"
+                      payload={offloadedData?.output ?? selectedSpan.output_payload}
+                      accent="text-emerald-400"
+                    />
+                    {selectedSpan.attributes && Object.keys(selectedSpan.attributes).length > 0 && (
+                      <FormattedPayloadCard title="Metadata & Attributes" payload={selectedSpan.attributes} accent="text-violet-400" />
+                    )}
+                  </>
+                ) : (
+                  <pre className="bg-zinc-950 border border-zinc-800 rounded-xl p-3.5 text-[11px] font-mono text-zinc-300 overflow-x-auto leading-relaxed">
+                    {JSON.stringify(
+                      {
+                        ...selectedSpan,
+                        ...(offloadedData ? { offloaded: offloadedData } : {}),
+                        children: undefined,
+                      },
+                      null,
+                      2,
+                    )}
+                  </pre>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-xs text-zinc-500">点击中间调用链任意节点查看详细 I/O 与指标</div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

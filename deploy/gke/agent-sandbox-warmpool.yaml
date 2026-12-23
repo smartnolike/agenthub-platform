@@ -1,0 +1,82 @@
+# Production GKE Agent Sandbox (kubernetes-sigs/agent-sandbox) Manifest
+# Prerequisites:
+#   1. GKE cluster with gVisor (GKE Sandbox) node pool enabled
+#   2. agent-sandbox controller installed in cluster
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agent-sandboxes
+  labels:
+    app.kubernetes.io/part-of: agenthub-platform
+---
+apiVersion: extensions.agents.x-k8s.io/v1alpha1
+kind: SandboxTemplate
+metadata:
+  name: python-std
+  namespace: agent-sandboxes
+spec:
+  podTemplate:
+    metadata:
+      labels:
+        app: agenthub-sandbox
+        pool: python-std
+    spec:
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: sandbox
+          image: python:3.12-slim
+          workingDir: /workspace
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+---
+apiVersion: extensions.agents.x-k8s.io/v1alpha1
+kind: SandboxWarmPool
+metadata:
+  name: python-std-pool
+  namespace: agent-sandboxes
+spec:
+  replicas: 5
+  sandboxTemplateRef:
+    name: python-std
+---
+# Strict NetworkPolicy: block GCP Metadata Server (169.254.169.254) and internal cluster subnets
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-egress-guard
+  namespace: agent-sandboxes
+spec:
+  podSelector:
+    matchLabels:
+      app: agenthub-sandbox
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: UDP
+          port: 53

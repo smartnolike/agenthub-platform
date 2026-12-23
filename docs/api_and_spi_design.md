@@ -1,0 +1,308 @@
+# AgentHub Platform 核心 API 契约与 SPI 接口设计
+
+> 本文档定义 **前后端通信契约（REST + SSE）** 与 **后端模块化单体内部插件扩展边界（Python SPI）**，可直接作为 FastAPI 路由、Pydantic Schema 与前端 TypeScript SDK 生成的单一事实来源。
+
+---
+
+## 1. API 全局规范
+
+### 1.1 基础约定
+* **Base Path**：`/api/v1`
+* **认证与多租户上下文 Header**：
+  * Web 用户：`Authorization: Bearer <access_token>` + `X-Tenant-ID: <tenant_uuid>`（平台管理员访问全局管理接口时可不传 `X-Tenant-ID`）
+  * 外部系统 / SDK：`X-API-Key: aghub_sk_<...>`（自动解析绑定的 `tenant_id` 与 `scopes`）
+  * 链路追踪：`X-Request-ID: <uuid>`（若客户端未传，网关自动生成并在响应头回传）
+* **分页规范**：列表接口统一使用游标分页或标准分页 `{ "items": [...], "total": 120, "next_cursor": "..." }`。
+
+### 1.2 统一错误响应与核心业务错误码
+```json
+{
+  "error": {
+    "code": "QUOTA_EXCEEDED",
+    "message": "Monthly budget limit ($100.00) reached for tenant 'data-team'.",
+    "details": { "current_spend_usd": 100.12, "limit_usd": 100.00 },
+    "request_id": "01950a..."
+  }
+}
+```
+
+| HTTP Status | `error.code` | 含义 |
+| :--- | :--- | :--- |
+| `401` | `AUTH_UNAUTHORIZED` | Token 过期/无效或 API Key 无效 |
+| `403` | `TENANT_FORBIDDEN` / `RBAC_DENIED` | 无权访问目标租户或缺少对应角色权限 |
+| `404` | `RESOURCE_NOT_FOUND` | 资源不存在或不属于当前租户可见范围 |
+| `409` | `CONFLICT` | 同作用域 `slug` / `alias` / `version_label` 冲突 |
+| `422` | `SKILL_PARSE_ERROR` / `VALIDATION_ERROR` | Skill 包格式/`SKILL.md` Frontmatter 解析失败或参数校验失败 |
+| `429` | `RATE_LIMITED` / `QUOTA_EXCEEDED` | 触发 RPM 限流、并发 Run 上限或月度费用硬熔断 |
+| `502` | `MCP_CONNECT_FAILED` / `PROVIDER_ERROR` | 远端 MCP Server 或 LLM 提供商调用失败 |
+| `503` | `SANDBOX_UNAVAILABLE` | Docker / GKE Agent Sandbox WarmPool 资源不足或创建超时 |
+
+---
+
+## 2. 核心 REST API 契约
+
+### 2.1 IAM、租户与凭据保险箱（`iam`）
+| Method | Endpoint | 说明 | 权限要求 |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/auth/login` | 邮箱密码登录，返回 Access Token + 下发 HttpOnly Refresh Cookie | Public |
+| `POST` | `/auth/refresh` | 使用 Refresh Cookie 换取新 Access Token | Cookie |
+| `POST` | `/auth/logout` | 吊销 Redis 中的 Refresh Token | Authenticated |
+| `GET` | `/auth/me` | 获取当前用户信息及所属租户/角色列表 | Authenticated |
+| `GET/POST` | `/tenants` | 租户列表 / 创建租户 | `platform_admin` |
+| `GET/POST/DELETE` | `/tenants/{id}/members` (`DELETE /tenants/{id}/members/{uid}`) | 租户成员列表、添加/分配 RBAC 角色与移除 | `tenant_admin` |
+| `GET/POST/DELETE` | `/api-keys` | 租户 API Key 列表 / 创建（仅创建时返回一次明文）/ 吊销 | `developer`+ |
+| `GET/POST/PATCH/DELETE` | `/secrets` | 加密凭据保险箱管理（查询永远脱敏，仅返回名称与 `key_version`） | `developer`+ |
+
+### 2.2 配额与计费（`billing`）
+| Method | Endpoint | 说明 | 权限要求 |
+| :--- | :--- | :--- | :--- |
+| `GET/PUT` | `/billing/quota` | 查看 / 修改租户月度预算、软告警比例、RPM、并发与沙箱上限 | `tenant_admin` / `platform_admin` |
+| `GET` | `/billing/summary?month=2026-12` | 当前租户月度消耗概览（已用费用、预算占比、Token 汇总、请求数） | `member`+ |
+| `GET` | `/billing/breakdown?from=...&to=...&group_by=agent\|model\|user` | 按 Agent / 模型 / 成员维度的成本分账聚合 | `tenant_admin` |
+| `GET` | `/billing/ledger` | 不可变账单流水明细分页查询（支持 CSV 导出） | `tenant_admin` |
+
+### 2.3 模型网关（`models`）
+| Method | Endpoint | 说明 | 权限要求 |
+| :--- | :--- | :--- | :--- |
+| `GET/POST/PATCH/DELETE` | `/models/providers` | 模型提供商连接管理（支持 `global` 与 `tenant` 作用域） | `tenant_admin` / `platform_admin` |
+| `POST` | `/models/providers/{id}/test` | 连通性与凭据健康检查 | `developer`+ |
+| `GET/POST/PATCH/DELETE` | `/models/configs` | 逻辑模型与定价配置（含 `alias`、能力标签、每百万 Token 单价） | `tenant_admin` / `platform_admin` |
+| `GET` | `/models/resolved` | 返回当前租户最终生效的模型目录（已自动合并 Global 与 Tenant 覆盖） | `member`+ |
+
+### 2.4 Skill 市场与版本管理（`skills`）
+| Method | Endpoint | 说明 | 权限要求 |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/skills?q=...&kind=inline\|progressive&scope=...` | Skill 市场检索（自动合并全局与当前租户可见 Skill） | `member`+ |
+| `POST` | `/skills` | 创建纯指令型（`inline`）Skill 并生成 `v1` | `developer`+ |
+| `POST` | `/skills/upload` | 上传 `.zip`/`.tar.gz` 解析渐进式（`progressive`）Skill 并生成 `v1` | `developer`+ |
+| `POST` | `/skills/import-github` | 从 GitHub 仓库/分支/子目录解析导入 Skill（支持私有库 PAT） | `developer`+ |
+| `POST` | `/skills/{id}/versions` | 基于纯指令编辑、新压缩包上传发布新版本 | `developer`+ |
+| `POST` | `/skills/{id}/sync-github` | 检查 GitHub 最新 Commit，如有变更自动拉取并生成新版本 | `developer`+ |
+| `GET` | `/skills/{id}/versions` | 查看 Skill 历史版本列表（含 `version_number`、`commit_sha`、`changelog`） | `member`+ |
+| `GET` | `/skills/{id}/versions/{vid}/files` | 预览渐进式 Skill 包内文件清单与指定文件内容 | `member`+ |
+| `POST` | `/skills/{id}/rollback` | Body: `{ "version_id": "..." }`，将 `published_version_id` 一键切回历史版本 | `developer`+ |
+
+### 2.5 统一工具中心与 MCP 管理（`tools` & `mcp`）
+| Method | Endpoint | 说明 | 权限要求 |
+| :--- | :--- | :--- | :--- |
+| `GET/POST/PATCH/DELETE` | `/tools` | 自定义/内置工具管理（`builtin` / `http_api` / `python_plugin` / `sandbox_script`） | `developer`+ |
+| `POST` | `/tools/import-openapi` | 导入 OpenAPI/Swagger JSON，批量解析生成 `http_api` 工具 | `developer`+ |
+| `POST` | `/tools/{id}/test` | 传入模拟参数沙箱/代理试运行单个工具，返回结果与耗时 | `developer`+ |
+| `GET/POST/PATCH/DELETE` | `/mcp-servers` | MCP Server 注册管理（一期支持 `streamable_http` / `sse`） | `developer`+ |
+| `POST` | `/mcp-servers/{id}/sync` | 主动连接远端 MCP Server 拉取 `tools/list` 并刷新 `cached_tools` | `developer`+ |
+
+### 2.6 Agent Hub 与版本发布（`agents`）
+| Method | Endpoint | 说明 | 权限要求 |
+| :--- | :--- | :--- | :--- |
+| `GET/POST/PATCH/DELETE` | `/agents` (`GET /agents/{id}` 含绑定回显，`DELETE` 软归档保护审计) | Agent 列表、详情、草稿编排与安全归档删除 | `developer`+ |
+| `POST` | `/agents/{id}/fork` | 将全局模板或已有 Agent 一键克隆为当前租户私有 Agent | `developer`+ |
+| `PUT` | `/agents/{id}/bindings/skills` | 更新草稿态 Skill 绑定列表（可锁定 `pinned_version_id`） | `developer`+ |
+| `PUT` | `/agents/{id}/bindings/tools` | 更新草稿态自定义/内置工具绑定与审批覆盖 | `developer`+ |
+| `PUT` | `/agents/{id}/bindings/mcp` | 更新草稿态 MCP Server 绑定（含 `allowed_tools` 白名单） | `developer`+ |
+| `POST` | `/agents/{id}/publish` | Body: `{ "version_label": "v1.2", "changelog": "..." }`，固化不可变 `agent_versions` 快照并设为当前生效版 | `developer`+ |
+| `GET` | `/agents/{id}/versions` | 查看历史发布版本列表 | `member`+ |
+| `POST` | `/agents/{id}/rollback` | Body: `{ "version_id": "..." }`，一键切换 `published_version_id` | `developer`+ |
+
+### 2.7 运行时会话与 SSE 流式执行（`runtime`）
+| Method | Endpoint | 说明 |
+| :--- | :--- | :--- |
+| `GET/POST/DELETE` | `/threads` (`DELETE /threads/{id}` 软归档) | 会话线程列表 / 创建 / 归档 |
+| `GET` | `/threads/{id}/messages` | 获取持久化多轮对话历史（含折叠步骤、`trace_id` 与用量） |
+| `POST` | `/agents/{id}/runs/stream` | **核心 SSE 流式执行接口**（详见 2.7.1） |
+| `POST` | `/runs/{run_id}/cancel` | 中止正在运行的 Agent Loop |
+| `POST` | `/runs/{run_id}/resume` | `[HITL 预留]` 提交人工审批结果并恢复挂起的 Run（同样返回 SSE 流） |
+
+#### 2.7.1 SSE 流式执行请求与标准事件协议
+**请求体示例**：
+```json
+{
+  "thread_id": "01950a...",          // 可选，不传则自动新建 Thread
+  "mode": "published",               // "published" (默认线上版) | "draft" (Studio 调试草稿)
+  "agent_version_id": null,          // 可选，显式指定某个历史发布版本运行
+  "input": {
+    "message": "帮我审计这段 SQL 并跑一遍校验脚本",
+    "attachments": []
+  },
+  "model_override": null             // 可选，调试时临时覆盖模型
+}
+```
+
+**SSE 响应格式（`Content-Type: text/event-stream`）**：
+每条事件均带有 `event` 类型与统一 `data` 结构（包含 `run_id`、`trace_id`、`span_id`、`seq`、`ts`）：
+```text
+event: run.started
+data: {"seq":1,"run_id":"...","trace_id":"...","thread_id":"...","agent_version_id":"...","ts":"..."}
+
+event: skill.loaded
+data: {"seq":2,"span_id":"...","skill_slug":"sql-security-audit","version":"1.2.0","kind":"progressive"}
+
+event: llm.delta
+data: {"seq":3,"span_id":"...","delta":"我先加载 SQL 审计规范并检查表结构..."}
+
+event: tool.started
+data: {"seq":4,"span_id":"...","tool_name":"sandbox_exec","tool_type":"builtin","arguments":{"cmd":"python /skills/sql-security-audit/scripts/lint.py"}}
+
+event: tool.completed
+data: {"seq":5,"span_id":"...","tool_name":"sandbox_exec","status":"ok","latency_ms":420,"output_preview":"0 errors, 2 warnings"}
+
+event: subagent.spawned
+data: {"seq":6,"span_id":"...","parent_span_id":"...","subagent_name":"deep-reviewer","task":"复核索引建议"}
+
+event: run.completed
+data: {"seq":28,"run_id":"...","trace_id":"...","usage":{"input_tokens":4210,"output_tokens":890,"total_cost_usd":0.0215},"latency_ms":6840}
+```
+
+### 2.8 类 Langfuse Trace 可观测（`observability`）
+| Method | Endpoint | 说明 |
+| :--- | :--- | :--- |
+| `GET` | `/traces?agent_id=...&agent_version_id=...&status=...&from=...&to=...` | 多维筛选 Trace 列表 |
+| `GET` | `/traces/{trace_id}` | 获取 Trace 概览 + 完整 `spans` 树（用于前端 Loop 瀑布流渲染） |
+| `GET` | `/traces/{trace_id}/spans/{span_id}/payload` | 按需读取卸载到对象存储的超大 Prompt / Tool Output（>64KB） |
+| `GET` | `/traces/compare?agent_id=...&v1=...&v2=...` | 对比同一 Agent 两个发布版本的成功率、P50/P95 延迟与平均单次费用 |
+
+---
+
+## 3. 核心 Python SPI 接口契约（后端插件化边界）
+
+所有可扩展能力均通过 `Protocol` + `Registry` 解耦，新增 Harness、Model Provider、Sandbox 或 Tool 类型时**零改动核心编排代码**。
+
+### 3.1 `AgentHarness` SPI（`modules/runtime/spi.py`）
+```python
+from typing import Any, AsyncIterator, Protocol
+from pydantic import BaseModel
+
+class AgentEvent(BaseModel):
+    event_type: str  # run.started | llm.delta | tool.started | tool.completed | skill.loaded | subagent.spawned | run.interrupted | run.completed | run.failed
+    span_id: str | None = None
+    parent_span_id: str | None = None
+    payload: dict[str, Any] = {}
+    usage: dict[str, int] | None = None  # input_tokens, output_tokens, cache_read_tokens
+
+class RunContext(BaseModel):
+    tenant_id: str
+    user_id: str | None
+    agent_id: str
+    agent_version_id: str | None
+    thread_id: str
+    run_id: str
+    trace_id: str
+    root_trace_id: str
+    system_prompt: str
+    model_binding: Any                # 由 ModelGateway 解析出的模型句柄与定价元数据
+    inline_skills: list[dict[str, Any]]
+    progressive_skills: list[dict[str, Any]]  # 元数据 + 对象存储句柄
+    resolved_tools: list["ExecutableTool"]    # 经 ToolResolver 统一封装的全部工具
+    sandbox_manager: "ThreadSandboxAccessor | None"  # 懒加载沙箱访问器
+
+class AgentHarness(Protocol):
+    harness_type: str  # e.g., "deepagents", "langgraph_raw", "google_adk"
+
+    async def stream_run(
+        self,
+        ctx: RunContext,
+        user_message: str,
+        attachments: list[dict[str, Any]],
+        harness_config: dict[str, Any],
+    ) -> AsyncIterator[AgentEvent]: ...
+
+    async def resume_run(
+        self,
+        ctx: RunContext,
+        resume_payload: dict[str, Any],
+    ) -> AsyncIterator[AgentEvent]: ...
+```
+
+### 3.2 `SandboxProvider` SPI（`modules/sandbox/spi.py`）
+同时适配本地 **Docker** 与生产 **GKE Agent Sandbox (`kubernetes-sigs/agent-sandbox`)**：
+
+```python
+from typing import Protocol
+from pydantic import BaseModel
+
+class SandboxSpec(BaseModel):
+    tenant_id: str
+    thread_id: str
+    image: str = "agenthub-sandbox-python:latest"
+    warm_pool: str | None = "python-std"  # GKE Agent Sandbox WarmPool 名称
+    cpu_limit: str = "1000m"
+    memory_limit: str = "1Gi"
+    ttl_seconds: int = 900
+    network_egress: str = "restricted"    # none | restricted | allow
+
+class SandboxHandle(BaseModel):
+    session_id: str
+    provider: str       # "docker" | "gke_agent_sandbox"
+    external_ref: str   # Docker Container ID 或 GKE SandboxClaim 名称
+    endpoint_url: str   # 沙箱执行代理地址
+
+class ExecResult(BaseModel):
+    exit_code: int
+    stdout: str
+    stderr: str
+    duration_ms: int
+    truncated: bool = False
+
+class SandboxProvider(Protocol):
+    provider_name: str
+
+    async def acquire(self, spec: SandboxSpec) -> SandboxHandle: ...
+    async def exec(self, handle: SandboxHandle, command: str, timeout_s: int = 60, cwd: str = "/workspace") -> ExecResult: ...
+    async def write_file(self, handle: SandboxHandle, path: str, content: bytes) -> None: ...
+    async def read_file(self, handle: SandboxHandle, path: str) -> bytes: ...
+    async def release(self, handle: SandboxHandle) -> None: ...
+```
+
+* **`ThreadSandboxAccessor`（懒创建包装器）**：注入到 `RunContext` 中；只有当 Agent 第一次真正调用 `sandbox_exec`、渐进式 Skill 脚本或 `sandbox_script` 工具时，才检查 `sandbox_sessions` 表——若当前 `thread_id` 已有 `ready` 沙箱则直接复用并续期 `last_active_at`，否则调用 `SandboxProvider.acquire()` 创建并落库。后台 Worker 每分钟扫描过期会话调用 `release()` 回收。
+
+### 3.3 `ToolResolver` & `ExecutableTool` SPI（`modules/tools/spi.py`）
+统一屏蔽 `builtin`、`http_api`、`python_plugin`、`sandbox_script` 与 `mcp` 五种工具来源的差异：
+
+```python
+from typing import Any, Protocol
+from pydantic import BaseModel
+
+class ToolSpec(BaseModel):
+    name: str
+    description: str
+    input_schema: dict[str, Any]      # JSON Schema
+    tool_type: str                    # builtin | http_api | python_plugin | sandbox_script | mcp
+    source_id: str | None = None      # custom_tool_id 或 mcp_server_id
+    require_approval: bool = False
+
+class ExecutableTool(Protocol):
+    spec: ToolSpec
+
+    async def invoke(self, arguments: dict[str, Any], ctx: RunContext) -> dict[str, Any] | str: ...
+```
+
+* **安全护栏内置在执行器中**：
+  * `HttpApiTool`：强制校验 SSRF 黑名单（默认拦截 `169.254.169.254` 云元数据地址与非白名单内网段），自动从 Vault 注入认证 Header。
+  * `SandboxScriptTool`：强制通过 `ctx.sandbox_manager` 在隔离沙箱中执行，禁止在 FastAPI 进程内执行用户代码。
+  * `McpRemoteTool`：封装 `Streamable HTTP` / `SSE` Client，自动注入租户凭据与 `traceparent` Header，记录 `mcp_call` Span。
+
+### 3.4 `ModelProviderAdapter` SPI（`modules/models/spi.py`）
+```python
+from typing import Any, Protocol
+
+class ModelProviderAdapter(Protocol):
+    provider_type: str  # openai_compatible | anthropic | google_genai | vertex_ai | azure_openai | ollama
+
+    async def health_check(self, base_url: str | None, secret: dict[str, Any], extra_config: dict[str, Any]) -> bool: ...
+
+    def build_langchain_model(
+        self,
+        model_id: str,
+        base_url: str | None,
+        secret: dict[str, Any],
+        default_params: dict[str, Any],
+        extra_headers: dict[str, str],
+        extra_config: dict[str, Any],
+    ) -> Any: ...  # 返回 LangChain BaseChatModel，供 DeepAgents / LangGraph 直接使用
+```
+
+---
+
+## 4. 前后端协作与类型安全保障
+
+* FastAPI 自动生成标准 OpenAPI 3.1 Schema（`/openapi.json`）。
+* 前端 `frontend/` 集成 **`openapi-typescript`** + **`openapi-fetch`**：后端接口一旦变更，一条命令即可自动生成全量 TypeScript 类型定义，前后端联调零手写 DTO、零字段拼写错漏。

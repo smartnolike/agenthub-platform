@@ -1,0 +1,6 @@
+apiVersion: v2
+name: agenthub-platform
+description: Enterprise multi-tenant Agent Platform (FastAPI + React + GKE Agent Sandbox)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

@@ -1,0 +1,60 @@
+[project]
+name = "agenthub-backend"
+version = "0.1.0"
+description = "Enterprise multi-tenant Agent Platform backend (FastAPI Modular Monolith)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "email-validator>=2.2.0",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30.0",
+    "psycopg[binary]>=3.2.0",
+    "alembic>=1.14.0",
+    "redis>=5.2.0",
+    "cryptography>=43.0.0",
+    "argon2-cffi>=23.1.0",
+    "pyjwt>=2.9.0",
+    "httpx>=0.28.0",
+    "python-multipart>=0.0.17",
+    "pyyaml>=6.0.2",
+    "uuid6>=2024.7.10",
+    "deepagents>=0.1.0",
+    "langchain-core>=0.3.0",
+    "langchain-openai>=0.2.0",
+    "langchain-anthropic>=0.3.0",
+    "langchain-google-genai>=2.0.0",
+    "langgraph>=0.2.0",
+    "mcp>=1.2.0",
+    "boto3>=1.35.0",
+]
+
+[project.optional-dependencies]
+sandbox-docker = [
+    "docker>=7.1.0",
+]
+sandbox-gke = [
+    "kubernetes-asyncio>=31.1.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.7.0",
+    "aiosqlite>=0.20.0",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]

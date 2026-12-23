@@ -1,0 +1,412 @@
+import uuid
+from datetime import timedelta
+
+from fastapi import APIRouter, Cookie, Depends, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.database import get_db, new_uuid, utcnow
+from app.core.exceptions import AppError
+from app.core.redis import get_redis
+from app.core.security import (
+    EnvelopeVault,
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    generate_api_key,
+    hash_password,
+    verify_password,
+)
+from app.modules.billing.models import TenantQuota
+from app.modules.iam.deps import RequestContext, get_request_context, require_role, resolve_scope_and_tenant
+from app.modules.iam.models import ApiKey, Secret, Tenant, TenantMembership, User
+
+router = APIRouter(tags=["IAM & Tenants"])
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    password: str
+
+
+class TenantCreate(BaseModel):
+    slug: str = Field(min_length=2, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+
+
+class MemberAddRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    display_name: str | None = None
+    password: str | None = None
+    role: str = Field(default="developer", pattern="^(tenant_admin|developer|member)$")
+
+
+class ApiKeyCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    scopes: list[str] = Field(default_factory=lambda: ["agent:run"])
+    expires_in_days: int | None = Field(default=90, ge=1, le=365)
+
+
+class SecretCreate(BaseModel):
+    scope: str = Field(default="tenant", pattern="^(global|tenant)$")
+    name: str = Field(min_length=1, max_length=128)
+    description: str | None = None
+    data: dict
+
+
+@router.post("/auth/login")
+async def login(body: LoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
+    res = await db.execute(select(User).where(User.email == body.email))
+    user = res.scalar_one_or_none()
+    if not user or not user.password_hash or not verify_password(body.password, user.password_hash):
+        raise AppError("AUTH_UNAUTHORIZED", "Invalid email or password", 401)
+    if user.status != "active":
+        raise AppError("AUTH_UNAUTHORIZED", "Account disabled", 401)
+
+    user.last_login_at = utcnow()
+    await db.commit()
+
+    access_token = create_access_token(str(user.id), {"is_platform_admin": user.is_platform_admin})
+    jti = str(new_uuid())
+    refresh_token = create_refresh_token(str(user.id), jti)
+
+    redis = await get_redis()
+    settings = get_settings()
+    await redis.set(f"refresh:{jti}", str(user.id), ex=settings.refresh_token_expire_days * 86400)
+
+    response.set_cookie(
+        key="agenthub_refresh",
+        value=refresh_token,
+        httponly=True,
+        samesite="lax",
+        max_age=settings.refresh_token_expire_days * 86400,
+    )
+    return {"access_token": access_token, "token_type": "bearer"}
+
+
+@router.post("/auth/refresh")
+async def refresh_token(
+    agenthub_refresh: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    if not agenthub_refresh:
+        raise AppError("AUTH_UNAUTHORIZED", "Missing refresh cookie", 401)
+    try:
+        payload = decode_token(agenthub_refresh)
+    except Exception as exc:
+        raise AppError("AUTH_UNAUTHORIZED", f"Invalid refresh token: {exc}", 401) from exc
+
+    jti = payload.get("jti")
+    redis = await get_redis()
+    if not jti or not await redis.get(f"refresh:{jti}"):
+        raise AppError("AUTH_UNAUTHORIZED", "Refresh token revoked or expired", 401)
+
+    user = await db.get(User, uuid.UUID(payload["sub"]))
+    if not user or user.status != "active":
+        raise AppError("AUTH_UNAUTHORIZED", "User disabled", 401)
+
+    access_token = create_access_token(str(user.id), {"is_platform_admin": user.is_platform_admin})
+    return {"access_token": access_token, "token_type": "bearer"}
+
+
+@router.post("/auth/logout")
+async def logout(response: Response, agenthub_refresh: str | None = Cookie(default=None)):
+    if agenthub_refresh:
+        try:
+            payload = decode_token(agenthub_refresh)
+            jti = payload.get("jti")
+            if jti:
+                redis = await get_redis()
+                await redis.delete(f"refresh:{jti}")
+        except Exception:
+            pass
+    response.delete_cookie("agenthub_refresh")
+    return {"status": "ok"}
+
+
+@router.get("/auth/me")
+async def get_me(ctx: RequestContext = Depends(get_request_context), db: AsyncSession = Depends(get_db)):
+    user = await db.get(User, ctx.user_id)
+    if not user:
+        raise AppError("AUTH_UNAUTHORIZED", "User not found", 401)
+
+    if user.is_platform_admin:
+        t_res = await db.execute(select(Tenant).where(Tenant.status == "active").order_by(Tenant.created_at))
+        tenants = [{"id": str(t.id), "slug": t.slug, "name": t.name, "role": "platform_admin"} for t in t_res.scalars()]
+    else:
+        q = (
+            select(Tenant, TenantMembership.role)
+            .join(TenantMembership, TenantMembership.tenant_id == Tenant.id)
+            .where(TenantMembership.user_id == user.id, Tenant.status == "active")
+        )
+        rows = (await db.execute(q)).all()
+        tenants = [{"id": str(t.id), "slug": t.slug, "name": t.name, "role": r} for t, r in rows]
+
+    return {
+        "id": str(user.id),
+        "email": user.email,
+        "display_name": user.display_name,
+        "is_platform_admin": user.is_platform_admin,
+        "tenants": tenants,
+    }
+
+
+@router.get("/tenants")
+async def list_tenants(
+    ctx: RequestContext = Depends(require_role("platform_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(Tenant).order_by(Tenant.created_at.desc()))
+    return {
+        "items": [
+            {"id": str(t.id), "slug": t.slug, "name": t.name, "status": t.status, "created_at": t.created_at}
+            for t in res.scalars()
+        ]
+    }
+
+
+@router.post("/tenants", status_code=201)
+async def create_tenant(
+    body: TenantCreate,
+    ctx: RequestContext = Depends(require_role("platform_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    exists = await db.execute(select(Tenant).where(Tenant.slug == body.slug))
+    if exists.scalar_one_or_none():
+        raise AppError("CONFLICT", f"Tenant slug '{body.slug}' already exists", 409)
+
+    tenant = Tenant(slug=body.slug, name=body.name)
+    db.add(tenant)
+    await db.flush()
+    db.add(TenantQuota(tenant_id=tenant.id))
+    db.add(TenantMembership(tenant_id=tenant.id, user_id=ctx.user_id, role="tenant_admin"))
+    await db.commit()
+    return {"id": str(tenant.id), "slug": tenant.slug, "name": tenant.name, "status": tenant.status}
+
+
+@router.get("/tenants/{tenant_id}/members")
+async def list_tenant_members(
+    tenant_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("member", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    if not ctx.is_platform_admin and ctx.tenant_id != tenant_id:
+        raise AppError("TENANT_FORBIDDEN", "Cannot view another tenant's members", 403)
+    q = (
+        select(TenantMembership, User)
+        .join(User, User.id == TenantMembership.user_id)
+        .where(TenantMembership.tenant_id == tenant_id)
+        .order_by(TenantMembership.created_at.desc())
+    )
+    rows = (await db.execute(q)).all()
+    return {
+        "items": [
+            {
+                "user_id": str(u.id),
+                "email": u.email,
+                "display_name": u.display_name,
+                "role": m.role,
+                "status": u.status,
+                "is_platform_admin": u.is_platform_admin,
+                "joined_at": m.created_at,
+            }
+            for m, u in rows
+        ]
+    }
+
+
+@router.post("/tenants/{tenant_id}/members", status_code=201)
+async def add_tenant_member(
+    tenant_id: uuid.UUID,
+    body: MemberAddRequest,
+    ctx: RequestContext = Depends(require_role("tenant_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    if not ctx.is_platform_admin and ctx.tenant_id != tenant_id:
+        raise AppError("TENANT_FORBIDDEN", "Cannot manage another tenant's members", 403)
+
+    res = await db.execute(select(User).where(User.email == body.email))
+    user = res.scalar_one_or_none()
+    if not user:
+        if not body.password:
+            raise AppError("VALIDATION_ERROR", "Password required when creating a new user", 422)
+        user = User(
+            email=body.email,
+            display_name=body.display_name or body.email.split("@")[0],
+            password_hash=hash_password(body.password),
+        )
+        db.add(user)
+        await db.flush()
+
+    m_res = await db.execute(
+        select(TenantMembership).where(
+            TenantMembership.tenant_id == tenant_id,
+            TenantMembership.user_id == user.id,
+        )
+    )
+    membership = m_res.scalar_one_or_none()
+    if membership:
+        membership.role = body.role
+    else:
+        membership = TenantMembership(tenant_id=tenant_id, user_id=user.id, role=body.role)
+        db.add(membership)
+    await db.commit()
+    return {"user_id": str(user.id), "email": user.email, "tenant_id": str(tenant_id), "role": membership.role}
+
+
+@router.delete("/tenants/{tenant_id}/members/{user_id}")
+async def remove_tenant_member(
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("tenant_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    if not ctx.is_platform_admin and ctx.tenant_id != tenant_id:
+        raise AppError("TENANT_FORBIDDEN", "Cannot manage another tenant's members", 403)
+    res = await db.execute(
+        select(TenantMembership).where(
+            TenantMembership.tenant_id == tenant_id,
+            TenantMembership.user_id == user_id,
+        )
+    )
+    membership = res.scalar_one_or_none()
+    if not membership:
+        raise AppError("RESOURCE_NOT_FOUND", "Membership not found", 404)
+    await db.delete(membership)
+    await db.commit()
+    return {"status": "removed"}
+
+
+@router.get("/api-keys")
+async def list_api_keys(
+    ctx: RequestContext = Depends(require_role("developer")),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(ApiKey).where(ApiKey.tenant_id == ctx.tenant_id, ApiKey.revoked_at.is_(None)).order_by(ApiKey.created_at.desc())
+    )
+    return {
+        "items": [
+            {
+                "id": str(k.id),
+                "name": k.name,
+                "key_prefix": k.key_prefix,
+                "scopes": k.scopes,
+                "expires_at": k.expires_at,
+                "last_used_at": k.last_used_at,
+            }
+            for k in res.scalars()
+        ]
+    }
+
+
+@router.post("/api-keys", status_code=201)
+async def create_api_key(
+    body: ApiKeyCreate,
+    ctx: RequestContext = Depends(require_role("developer")),
+    db: AsyncSession = Depends(get_db),
+):
+    plaintext, prefix, digest = generate_api_key()
+    expires_at = utcnow() + timedelta(days=body.expires_in_days) if body.expires_in_days else None
+    key = ApiKey(
+        tenant_id=ctx.tenant_id,
+        created_by=ctx.user_id,
+        name=body.name,
+        key_prefix=prefix,
+        key_hash=digest,
+        scopes=body.scopes,
+        expires_at=expires_at,
+    )
+    db.add(key)
+    await db.commit()
+    return {
+        "id": str(key.id),
+        "name": key.name,
+        "key_prefix": key.key_prefix,
+        "plaintext_key": plaintext,  # Returned once only
+        "expires_at": key.expires_at,
+    }
+
+
+@router.delete("/api-keys/{key_id}")
+async def revoke_api_key(
+    key_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("developer")),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(ApiKey).where(ApiKey.id == key_id, ApiKey.tenant_id == ctx.tenant_id))
+    key = res.scalar_one_or_none()
+    if not key:
+        raise AppError("RESOURCE_NOT_FOUND", "API key not found", 404)
+    key.revoked_at = utcnow()
+    await db.commit()
+    return {"status": "revoked"}
+
+
+@router.get("/secrets")
+async def list_secrets(
+    ctx: RequestContext = Depends(require_role("developer")),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(Secret)
+        .where(or_(Secret.scope == "global", Secret.tenant_id == ctx.tenant_id))
+        .order_by(Secret.created_at.desc())
+    )
+    return {
+        "items": [
+            {
+                "id": str(s.id),
+                "scope": s.scope,
+                "name": s.name,
+                "description": s.description,
+                "key_version": s.key_version,
+                "updated_at": s.updated_at,
+            }
+            for s in res.scalars()
+        ]
+    }
+
+
+@router.post("/secrets", status_code=201)
+async def create_secret(
+    body: SecretCreate,
+    ctx: RequestContext = Depends(require_role("developer", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
+    vault = EnvelopeVault()
+    enc_dek, ciphertext, nonce = vault.encrypt_dict(body.data)
+    secret = Secret(
+        scope=scope,
+        tenant_id=tenant_id,
+        name=body.name,
+        description=body.description,
+        encrypted_dek=enc_dek,
+        ciphertext=ciphertext,
+        nonce=nonce,
+        created_by=ctx.user_id,
+    )
+    db.add(secret)
+    await db.commit()
+    return {"id": str(secret.id), "scope": secret.scope, "name": secret.name, "key_version": secret.key_version}
+
+
+@router.delete("/secrets/{secret_id}")
+async def delete_secret(
+    secret_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("developer")),
+    db: AsyncSession = Depends(get_db),
+):
+    secret = await db.get(Secret, secret_id)
+    if not secret:
+        raise AppError("RESOURCE_NOT_FOUND", "Secret not found", 404)
+    if secret.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can delete global secrets", 403)
+    if secret.scope == "tenant" and secret.tenant_id != ctx.tenant_id and not ctx.is_platform_admin:
+        raise AppError("TENANT_FORBIDDEN", "Secret belongs to another tenant", 403)
+    await db.delete(secret)
+    await db.commit()
+    return {"status": "deleted"}

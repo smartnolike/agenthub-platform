@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agenthub-backend
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agenthub-sandbox-claimer
+  namespace: {{ .Values.sandbox.namespace }}
+rules:
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agenthub-sandbox-claimer-binding
+  namespace: {{ .Values.sandbox.namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: agenthub-backend
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: agenthub-sandbox-claimer
+  apiGroup: rbac.authorization.k8s.io

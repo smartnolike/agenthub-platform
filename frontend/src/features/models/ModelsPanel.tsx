@@ -1,0 +1,434 @@
+import React, { useEffect, useState } from "react";
+import { CheckCircle2, Cpu, KeyRound, Plug, Plus, RefreshCw, XCircle } from "lucide-react";
+import { Modal } from "../../components/Modal";
+import { apiFetch } from "../../lib/api";
+
+interface ModelsPanelProps {
+  tenantId: string;
+  isPlatformAdmin: boolean;
+}
+
+export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
+  const [providers, setProviders] = useState<any[]>([]);
+  const [models, setModels] = useState<any[]>([]);
+  const [secrets, setSecrets] = useState<any[]>([]);
+  const [providerTypes, setProviderTypes] = useState<string[]>([
+    "openai_compatible",
+    "anthropic",
+    "google_genai",
+  ]);
+  const [testStatus, setTestStatus] = useState<Record<string, { ok: boolean; msg: string }>>({});
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  // Modals
+  const [showProviderModal, setShowProviderModal] = useState(false);
+  const [showModelModal, setShowModelModal] = useState(false);
+  const [showSecretModal, setShowSecretModal] = useState(false);
+
+  // Provider form
+  const [pScope, setPScope] = useState("tenant");
+  const [pName, setPName] = useState("");
+  const [pType, setPType] = useState("openai_compatible");
+  const [pBaseUrl, setPBaseUrl] = useState("");
+  const [pSecretId, setPSecretId] = useState("");
+  const [pInlineApiKey, setPInlineApiKey] = useState("");
+
+  // Model Config form
+  const [mScope, setMScope] = useState("tenant");
+  const [mProviderId, setMProviderId] = useState("");
+  const [mAlias, setMAlias] = useState("");
+  const [mModelId, setMModelId] = useState("");
+  const [mDisplayName, setMDisplayName] = useState("");
+  const [mContextWindow, setMContextWindow] = useState(128000);
+  const [mInPrice, setMInPrice] = useState("3.0");
+  const [mOutPrice, setMOutPrice] = useState("15.0");
+
+  // Secret form
+  const [sScope, setSScope] = useState("tenant");
+  const [sName, setSName] = useState("");
+  const [sApiKey, setSApiKey] = useState("");
+  const [sDesc, setSDesc] = useState("");
+
+  async function loadAll() {
+    setError("");
+    try {
+      const [pRes, mRes, sRes, tRes] = await Promise.all([
+        apiFetch("/models/providers"),
+        apiFetch("/models/resolved"),
+        apiFetch("/secrets"),
+        apiFetch("/models/provider-types"),
+      ]);
+      setProviders(pRes.items || []);
+      setModels(mRes.items || []);
+      setSecrets(sRes.items || []);
+      if (tRes.items?.length) setProviderTypes(tRes.items);
+      if (pRes.items?.length && !mProviderId) {
+        setMProviderId(pRes.items[0].id);
+      }
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }
+
+  useEffect(() => {
+    if (tenantId) loadAll();
+  }, [tenantId]);
+
+  async function handleCreateSecret(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      await apiFetch("/secrets", {
+        method: "POST",
+        body: JSON.stringify({
+          scope: sScope,
+          name: sName.trim(),
+          description: sDesc.trim() || null,
+          data: { api_key: sApiKey.trim() },
+        }),
+      });
+      setShowSecretModal(false);
+      setSName("");
+      setSApiKey("");
+      setSDesc("");
+      setNotice("加密凭据已存入 Vault（AES-256-GCM）");
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function handleCreateProvider(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      let resolvedSecretId = pSecretId || null;
+      // Convenience: if user typed an inline API key directly, auto-store it in Vault first
+      if (!resolvedSecretId && pInlineApiKey.trim()) {
+        const secRes = await apiFetch("/secrets", {
+          method: "POST",
+          body: JSON.stringify({
+            scope: pScope,
+            name: `${pName.trim().toLowerCase().replace(/\s+/g, "-")}-key-${Date.now().toString().slice(-4)}`,
+            description: `Auto-created for provider ${pName}`,
+            data: { api_key: pInlineApiKey.trim() },
+          }),
+        });
+        resolvedSecretId = secRes.id;
+      }
+
+      await apiFetch("/models/providers", {
+        method: "POST",
+        body: JSON.stringify({
+          scope: pScope,
+          name: pName.trim(),
+          provider_type: pType,
+          base_url: pBaseUrl.trim() || null,
+          secret_id: resolvedSecretId,
+        }),
+      });
+      setShowProviderModal(false);
+      setPName("");
+      setPBaseUrl("");
+      setPSecretId("");
+      setPInlineApiKey("");
+      setNotice("Model Provider 创建成功");
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function handleCreateModelConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      await apiFetch("/models/configs", {
+        method: "POST",
+        body: JSON.stringify({
+          scope: mScope,
+          provider_id: mProviderId,
+          alias: mAlias.trim(),
+          model_id: mModelId.trim(),
+          display_name: mDisplayName.trim() || mModelId.trim(),
+          context_window: Number(mContextWindow),
+          input_price_per_1m: mInPrice,
+          output_price_per_1m: mOutPrice,
+        }),
+      });
+      setShowModelModal(false);
+      setMAlias("");
+      setMModelId("");
+      setMDisplayName("");
+      setNotice("逻辑模型配置创建成功");
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function handleTestProvider(providerId: string) {
+    setTestStatus((prev) => ({ ...prev, [providerId]: { ok: true, msg: "测试中..." } }));
+    try {
+      const res = await apiFetch(`/models/providers/${providerId}/test`, { method: "POST" });
+      setTestStatus((prev) => ({
+        ...prev,
+        [providerId]: {
+          ok: Boolean(res.ok),
+          msg: res.ok ? "连通正常" : res.error || "连通失败",
+        },
+      }));
+    } catch (err: any) {
+      setTestStatus((prev) => ({ ...prev, [providerId]: { ok: false, msg: err.message } }));
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-white">模型网关（Model Gateway）</h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            统一管理可扩展 Provider 连接、加密凭据、逻辑模型别名与 Token 计费单价
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setShowSecretModal(true)}
+            className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium px-3 py-2 rounded-lg"
+          >
+            <KeyRound className="w-3.5 h-3.5 text-amber-400" /> 新建凭据 ({secrets.length})
+          </button>
+          <button
+            onClick={() => setShowProviderModal(true)}
+            className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium px-3 py-2 rounded-lg"
+          >
+            <Plug className="w-3.5 h-3.5 text-emerald-400" /> 新建 Provider
+          </button>
+          <button
+            onClick={() => setShowModelModal(true)}
+            disabled={providers.length === 0}
+            className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-medium px-3.5 py-2 rounded-lg"
+          >
+            <Plus className="w-3.5 h-3.5" /> 新建 Model Config
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-lg p-3">{error}</div>}
+      {notice && <div className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-800 rounded-lg p-3">{notice}</div>}
+
+      {/* Providers Section */}
+      <div className="space-y-3">
+        <h3 className="text-sm font-medium text-slate-300 flex items-center gap-2">
+          <Plug className="w-4 h-4 text-emerald-400" /> 提供商连接（Providers）
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {providers.map((p) => {
+            const st = testStatus[p.id];
+            return (
+              <div key={p.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-sm text-white">{p.name}</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-emerald-300">{p.scope}</span>
+                </div>
+                <div className="text-xs text-indigo-300">{p.provider_type}</div>
+                <div className="text-[11px] text-slate-500 truncate">{p.base_url || "Default Official Endpoint"}</div>
+                <div className="pt-2 flex items-center justify-between border-t border-slate-800/80">
+                  <button
+                    onClick={() => handleTestProvider(p.id)}
+                    className="flex items-center gap-1 text-[11px] text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 px-2.5 py-1 rounded-md"
+                  >
+                    <RefreshCw className="w-3 h-3" /> 测试连通
+                  </button>
+                  {st && (
+                    <span className={`flex items-center gap-1 text-[11px] ${st.ok ? "text-emerald-400" : "text-rose-400"}`}>
+                      {st.ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                      <span className="truncate max-w-[140px]">{st.msg}</span>
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {providers.length === 0 && (
+            <div className="col-span-full text-xs text-slate-500 bg-slate-900/50 border border-dashed border-slate-800 rounded-xl p-6 text-center">
+              还没有配置 Model Provider，点击右上角「新建 Provider」添加 OpenAI / Anthropic / Gemini 或私有化代理连接。
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Model Configs Section */}
+      <div className="space-y-3">
+        <h3 className="text-sm font-medium text-slate-300 flex items-center gap-2">
+          <Cpu className="w-4 h-4 text-indigo-400" /> 当前租户生效逻辑模型（Resolved Models）
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {models.map((m) => (
+            <div key={m.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-sm text-white">{m.display_name}</span>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-indigo-300">{m.scope}</span>
+              </div>
+              <div className="text-xs text-indigo-300">
+                alias: <code className="bg-slate-950 px-1.5 py-0.5 rounded">{m.alias}</code> → {m.model_id}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                上下文: {m.context_window?.toLocaleString()} · In ${m.input_price_per_1m}/1M · Out ${m.output_price_per_1m}/1M
+              </div>
+            </div>
+          ))}
+          {models.length === 0 && (
+            <div className="col-span-full text-xs text-slate-500 bg-slate-900/50 border border-dashed border-slate-800 rounded-xl p-6 text-center">
+              暂无生效模型配置，创建 Provider 后点击「新建 Model Config」添加。
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Modal: Create Secret */}
+      <Modal open={showSecretModal} title="新建加密凭据（Credential Vault）" subtitle="使用 AES-256-GCM 信封加密存储，创建后永不返回明文" onClose={() => setShowSecretModal(false)}>
+        <form onSubmit={handleCreateSecret} className="space-y-4">
+          {isPlatformAdmin && (
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">作用域</label>
+              <select className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={sScope} onChange={(e) => setSScope(e.target.value)}>
+                <option value="tenant">当前租户私有 (tenant)</option>
+                <option value="global">平台全局共享 (global)</option>
+              </select>
+            </div>
+          )}
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">凭据名称</label>
+            <input required className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="如 openai-prod-key" value={sName} onChange={(e) => setSName(e.target.value)} />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">API Key / Token</label>
+            <input required type="password" className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="sk-..." value={sApiKey} onChange={(e) => setSApiKey(e.target.value)} />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">备注（可选）</label>
+            <input className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={sDesc} onChange={(e) => setSDesc(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setShowSecretModal(false)} className="px-4 py-2 text-xs rounded-lg bg-slate-800 hover:bg-slate-700">取消</button>
+            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">加密保存</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Create Provider */}
+      <Modal open={showProviderModal} title="新建 Model Provider" subtitle="支持标准提供商或企业内部 OpenAI 兼容网关" onClose={() => setShowProviderModal(false)}>
+        <form onSubmit={handleCreateProvider} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">连接名称</label>
+              <input required className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="如 OpenAI / DeepSeek / 企业网关" value={pName} onChange={(e) => setPName(e.target.value)} />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">提供商适配器</label>
+              <select className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={pType} onChange={(e) => setPType(e.target.value)}>
+                {providerTypes.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          {isPlatformAdmin && (
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">作用域</label>
+              <select className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={pScope} onChange={(e) => setPScope(e.target.value)}>
+                <option value="tenant">当前租户私有 (tenant)</option>
+                <option value="global">平台全局共享 (global)</option>
+              </select>
+            </div>
+          )}
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Base URL（可选，私有代理/自建网关必填）</label>
+            <input className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="https://api.openai.com/v1" value={pBaseUrl} onChange={(e) => setPBaseUrl(e.target.value)} />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">选择已有 Vault 凭据</label>
+            <select className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={pSecretId} onChange={(e) => setPSecretId(e.target.value)}>
+              <option value="">-- 不选（或在下方直接填 API Key 自动加密）--</option>
+              {secrets.map((s) => (
+                <option key={s.id} value={s.id}>{s.name} ({s.scope})</option>
+              ))}
+            </select>
+          </div>
+          {!pSecretId && (
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">或直接填入 API Key（提交时自动存入 Vault）</label>
+              <input type="password" className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="sk-..." value={pInlineApiKey} onChange={(e) => setPInlineApiKey(e.target.value)} />
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setShowProviderModal(false)} className="px-4 py-2 text-xs rounded-lg bg-slate-800 hover:bg-slate-700">取消</button>
+            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">创建 Provider</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Create Model Config */}
+      <Modal open={showModelModal} title="新建逻辑模型（Model Config）" subtitle="租户级同名 alias 运行时自动覆盖全局 alias，并按单价自动计费" onClose={() => setShowModelModal(false)}>
+        <form onSubmit={handleCreateModelConfig} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">所属 Provider</label>
+              <select required className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={mProviderId} onChange={(e) => setMProviderId(e.target.value)}>
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name} ({p.provider_type})</option>
+                ))}
+              </select>
+            </div>
+            {isPlatformAdmin && (
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">作用域</label>
+                <select className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={mScope} onChange={(e) => setMScope(e.target.value)}>
+                  <option value="tenant">当前租户 (tenant)</option>
+                  <option value="global">全局共享 (global)</option>
+                </select>
+              </div>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">逻辑别名 (alias)</label>
+              <input required className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="如 default-reasoning" value={mAlias} onChange={(e) => setMAlias(e.target.value)} />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">真实模型 ID (model_id)</label>
+              <input required className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="如 claude-sonnet-4-6 / gpt-4o" value={mModelId} onChange={(e) => setMModelId(e.target.value)} />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">展示名称</label>
+              <input className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="Claude Sonnet 4.6" value={mDisplayName} onChange={(e) => setMDisplayName(e.target.value)} />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">上下文窗口</label>
+              <input type="number" className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={mContextWindow} onChange={(e) => setMContextWindow(Number(e.target.value))} />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">输入单价 (USD / 1M Tokens)</label>
+              <input className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={mInPrice} onChange={(e) => setMInPrice(e.target.value)} />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">输出单价 (USD / 1M Tokens)</label>
+              <input className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={mOutPrice} onChange={(e) => setMOutPrice(e.target.value)} />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setShowModelModal(false)} className="px-4 py-2 text-xs rounded-lg bg-slate-800 hover:bg-slate-700">取消</button>
+            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">保存模型</button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}
