@@ -84,12 +84,70 @@ class GoogleGenAIAdapter:
         )
 
 
+class VertexAIAdapter:
+    """Google Cloud Vertex AI adapter (supports GKE Workload Identity ADC & Service Account JSON)."""
+
+    provider_type = "vertex_ai"
+
+    def _build_credentials(self, secret: dict[str, Any]):
+        sa_json = secret.get("service_account_json") or secret.get("api_key")
+        if not sa_json:
+            return None
+        import json as _json
+
+        from google.oauth2 import service_account
+
+        if isinstance(sa_json, str):
+            trimmed = sa_json.strip()
+            if not trimmed.startswith("{"):
+                return None
+            info = _json.loads(trimmed)
+        elif isinstance(sa_json, dict):
+            info = sa_json
+        else:
+            return None
+        return service_account.Credentials.from_service_account_info(
+            info, scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+
+    async def health_check(self, base_url: str | None, secret: dict[str, Any], extra_config: dict[str, Any]) -> bool:
+        project = extra_config.get("project_id") or extra_config.get("project")
+        if not project:
+            return False
+        creds = self._build_credentials(secret)
+        if creds is not None:
+            return True
+        # Fallback: verify GCP Application Default Credentials (e.g., GKE Workload Identity)
+        import google.auth
+
+        default_creds, _ = google.auth.default()
+        return default_creds is not None
+
+    def build_langchain_model(self, model_id, base_url, secret, default_params, extra_headers, extra_config):
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        project = extra_config.get("project_id") or extra_config.get("project")
+        location = extra_config.get("location") or "us-central1"
+        creds = self._build_credentials(secret)
+        kwargs: dict[str, Any] = {
+            "model": model_id,
+            "vertexai": True,
+            "project": project,
+            "location": location,
+            **default_params,
+        }
+        if creds is not None:
+            kwargs["credentials"] = creds
+        return ChatGoogleGenerativeAI(**kwargs)
+
+
 class ProviderRegistry:
     def __init__(self) -> None:
         self._adapters: dict[str, ModelProviderAdapter] = {}
         self.register(OpenAICompatibleAdapter())
         self.register(AnthropicAdapter())
         self.register(GoogleGenAIAdapter())
+        self.register(VertexAIAdapter())
 
     def register(self, adapter: ModelProviderAdapter) -> None:
         self._adapters[adapter.provider_type] = adapter

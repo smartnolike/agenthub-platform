@@ -80,6 +80,7 @@
 | `POST` | `/skills/{id}/sync-github` | 检查 GitHub 最新 Commit，如有变更自动拉取并生成新版本 | `developer`+ |
 | `GET` | `/skills/{id}/versions` | 查看 Skill 历史版本列表（含 `version_number`、`commit_sha`、`changelog`） | `member`+ |
 | `GET` | `/skills/{id}/versions/{vid}/files` | 预览渐进式 Skill 包内文件清单与指定文件内容 | `member`+ |
+| `DELETE` | `/skills/{id}` | 软删除 Skill | `developer`+ |
 | `POST` | `/skills/{id}/rollback` | Body: `{ "version_id": "..." }`，将 `published_version_id` 一键切回历史版本 | `developer`+ |
 
 ### 2.5 统一工具中心与 MCP 管理（`tools` & `mcp`）
@@ -123,7 +124,8 @@
     "message": "帮我审计这段 SQL 并跑一遍校验脚本",
     "attachments": []
   },
-  "model_override": null             // 可选，调试时临时覆盖模型
+  "model_override": null,            // 可选，对话时临时覆盖逻辑模型 ID
+  "reasoning_effort": "medium"       // 可选："off" | "low" | "medium" | "high"
 }
 ```
 

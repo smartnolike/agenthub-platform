@@ -375,3 +375,70 @@ async def rollback_skill(
     skill.published_version_id = ver.id
     await db.commit()
     return {"skill_id": str(skill.id), "published_version_id": str(ver.id), "version_label": ver.version_label}
+
+
+@router.post("/{skill_id}/sync-github", status_code=201)
+async def sync_skill_from_github(
+    skill_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("developer")),
+    db: AsyncSession = Depends(get_db),
+):
+    skill = await _get_visible_skill(db, skill_id, ctx)
+    if skill.source_type != "github" or not skill.github_repo_url:
+        raise AppError("VALIDATION_ERROR", "Skill is not linked to a GitHub repository", 422)
+
+    gh_token = None
+    if skill.github_secret_id:
+        sec = await decrypt_secret(db, skill.github_secret_id, ctx.tenant_id)
+        gh_token = sec.get("token") or sec.get("api_key")
+
+    files, commit_sha = await fetch_skill_from_github(
+        skill.github_repo_url, skill.github_branch, skill.github_subpath, gh_token
+    )
+    skill_md_bytes = files.get("SKILL.md") or files.get("skill.md") or next(iter(files.values()))
+    meta, md_body = parse_skill_markdown(skill_md_bytes.decode("utf-8", errors="replace"))
+    tar_bytes, sha, manifest = pack_files_to_tar_gz(files)
+
+    next_num = skill.latest_version_number + 1
+    uri = await get_storage().put_bytes(f"skills/{skill.id}/v{next_num}.tar.gz", tar_bytes)
+    ver = SkillVersion(
+        skill_id=skill.id,
+        version_number=next_num,
+        version_label=f"v{next_num}-{commit_sha[:7]}",
+        status="published",
+        content_sha256=sha,
+        inline_content=md_body,
+        frontmatter=meta,
+        artifact_uri=uri,
+        file_manifest=manifest,
+        commit_sha=commit_sha,
+        changelog=f"Synced from GitHub ({commit_sha[:8]})",
+        published_by=ctx.user_id,
+        published_at=utcnow(),
+        created_by=ctx.user_id,
+    )
+    db.add(ver)
+    await db.flush()
+    skill.latest_version_number = next_num
+    skill.published_version_id = ver.id
+    await db.commit()
+    return {
+        "skill_id": str(skill.id),
+        "version_id": str(ver.id),
+        "version_label": ver.version_label,
+        "commit_sha": commit_sha,
+    }
+
+
+@router.delete("/{skill_id}")
+async def delete_skill(
+    skill_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("developer")),
+    db: AsyncSession = Depends(get_db),
+):
+    skill = await _get_visible_skill(db, skill_id, ctx)
+    if skill.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can delete global skills", 403)
+    skill.enabled = False
+    await db.commit()
+    return {"status": "deleted"}

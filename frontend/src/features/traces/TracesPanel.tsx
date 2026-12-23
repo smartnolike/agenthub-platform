@@ -10,6 +10,7 @@ import {
   Coins,
   Eye,
   GitBranch,
+  GitCompare,
   Layers,
   RefreshCw,
   Search,
@@ -17,6 +18,7 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
+import { Modal } from "../../components/Modal";
 import { apiFetch } from "../../lib/api";
 
 interface TracesPanelProps {
@@ -176,6 +178,42 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
   const [offloadedData, setOffloadedData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
 
+  // Version Compare Modal
+  const [showCompare, setShowCompare] = useState(false);
+  const [cmpAgents, setCmpAgents] = useState<any[]>([]);
+  const [cmpAgentId, setCmpAgentId] = useState("");
+  const [cmpVersions, setCmpVersions] = useState<any[]>([]);
+  const [cmpV1, setCmpV1] = useState("");
+  const [cmpV2, setCmpV2] = useState("");
+  const [cmpResult, setCmpResult] = useState<any>(null);
+
+  async function openCompareModal() {
+    setShowCompare(true);
+    setCmpResult(null);
+    const res = await apiFetch("/agents");
+    const items = res.items || [];
+    setCmpAgents(items);
+    if (items.length > 0) {
+      await handleCompareAgentChange(items[0].id);
+    }
+  }
+
+  async function handleCompareAgentChange(agentId: string) {
+    setCmpAgentId(agentId);
+    setCmpResult(null);
+    const vRes = await apiFetch(`/agents/${agentId}/versions`);
+    const vItems = vRes.items || [];
+    setCmpVersions(vItems);
+    setCmpV1(vItems[0]?.id || "");
+    setCmpV2(vItems[1]?.id || vItems[0]?.id || "");
+  }
+
+  async function runCompare() {
+    if (!cmpAgentId || !cmpV1 || !cmpV2) return;
+    const res = await apiFetch(`/traces/compare?agent_id=${cmpAgentId}&v1=${cmpV1}&v2=${cmpV2}`);
+    setCmpResult(res);
+  }
+
   async function loadTraces() {
     if (!tenantId) return;
     setLoading(true);
@@ -270,6 +308,12 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
             <option value="ok">成功 (ok)</option>
             <option value="error">异常 (error)</option>
           </select>
+          <button
+            onClick={openCompareModal}
+            className="flex items-center gap-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-xs px-3 py-1.5 rounded-lg text-indigo-300"
+          >
+            <GitCompare className="w-3.5 h-3.5" /> 版本对比
+          </button>
           <button
             onClick={loadTraces}
             className="flex items-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs px-3 py-1.5 rounded-lg text-zinc-200"
@@ -518,6 +562,83 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
           )}
         </div>
       </div>
+
+      {/* Version Compare Modal */}
+      <Modal
+        open={showCompare}
+        title="Agent 版本性能与成本对比 (v1 vs v2)"
+        subtitle="基于历史 Trace 自动聚合对比两个不可变发布版本的延迟、Token 与单次均价"
+        maxWidth="max-w-2xl"
+        onClose={() => setShowCompare(false)}
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">选择 Agent</label>
+              <select
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white"
+                value={cmpAgentId}
+                onChange={(e) => handleCompareAgentChange(e.target.value)}
+              >
+                {cmpAgents.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">基准版本 A</label>
+              <select
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white"
+                value={cmpV1}
+                onChange={(e) => setCmpV1(e.target.value)}
+              >
+                {cmpVersions.map((v) => (
+                  <option key={v.id} value={v.id}>#{v.version_number} ({v.version_label})</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">对比版本 B</label>
+              <select
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white"
+                value={cmpV2}
+                onChange={(e) => setCmpV2(e.target.value)}
+              >
+                {cmpVersions.map((v) => (
+                  <option key={v.id} value={v.id}>#{v.version_number} ({v.version_label})</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              disabled={!cmpV1 || !cmpV2}
+              onClick={runCompare}
+              className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-medium px-4 py-2 rounded-xl"
+            >
+              开始对比
+            </button>
+          </div>
+
+          {cmpResult && (
+            <div className="grid grid-cols-2 gap-4 pt-2">
+              {([
+                { label: "版本 A", data: cmpResult.v1, accent: "border-indigo-500/40" },
+                { label: "版本 B", data: cmpResult.v2, accent: "border-emerald-500/40" },
+              ] as const).map((side) => (
+                <div key={side.label} className={`bg-zinc-950 border ${side.accent} rounded-xl p-4 space-y-2 text-xs`}>
+                  <div className="font-semibold text-white">{side.label}</div>
+                  <div className="flex justify-between text-zinc-400"><span>总运行次数</span><span className="font-mono text-white">{side.data.runs}</span></div>
+                  <div className="flex justify-between text-zinc-400"><span>平均延迟</span><span className="font-mono text-white">{side.data.avg_latency_ms} ms</span></div>
+                  <div className="flex justify-between text-zinc-400"><span>单次平均费用</span><span className="font-mono text-emerald-400">${side.data.avg_cost_usd}</span></div>
+                  <div className="flex justify-between text-zinc-400"><span>累计 Tokens</span><span className="font-mono text-indigo-300">{side.data.total_input_tokens} / {side.data.total_output_tokens}</span></div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -105,3 +105,21 @@ async def test_tool(
         result = await HttpApiTool(spec, tool.execution_config, secret).invoke(body.arguments, ctx=None)
         return {"ok": True, "result": result}
     return {"ok": True, "message": f"Tool type '{tool.tool_type}' validated; invoke inside agent runtime."}
+
+
+@router.delete("/{tool_id}")
+async def delete_tool(
+    tool_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("developer")),
+    db: AsyncSession = Depends(get_db),
+):
+    tool = await db.get(CustomTool, tool_id)
+    if not tool:
+        raise AppError("RESOURCE_NOT_FOUND", "Tool not found", 404)
+    if tool.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can delete global tools", 403)
+    if tool.scope == "tenant" and tool.tenant_id != ctx.tenant_id and not ctx.is_platform_admin:
+        raise AppError("TENANT_FORBIDDEN", "Tool belongs to another tenant", 403)
+    tool.enabled = False
+    await db.commit()
+    return {"status": "deleted"}

@@ -14,6 +14,31 @@ spec:
     spec:
       serviceAccountName: agenthub-backend
       initContainers:
+        {{- if .Values.cloudSqlProxy.enabled }}
+        # K8s 1.29+ Native Sidecar: stays alive for both db-migrate initContainer and main backend container
+        - name: cloud-sql-proxy
+          image: {{ .Values.cloudSqlProxy.image }}
+          restartPolicy: Always
+          args:
+            - "--structured-logs"
+            - "--port={{ .Values.cloudSqlProxy.port }}"
+            {{- if .Values.cloudSqlProxy.autoIamAuthn }}
+            - "--auto-iam-authn"
+            {{- end }}
+            {{- if .Values.cloudSqlProxy.privateIp }}
+            - "--private-ip"
+            {{- end }}
+            - {{ .Values.cloudSqlProxy.instanceConnectionName | quote }}
+          securityContext:
+            runAsNonRoot: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+        {{- end }}
         - name: db-migrate
           image: {{ .Values.backend.image }}
           command: ["alembic", "upgrade", "head"]

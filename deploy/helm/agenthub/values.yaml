@@ -27,7 +27,20 @@ storage:
 
 # Reference an existing K8s Secret containing:
 #   DATABASE_URL, DATABASE_URL_SYNC, REDIS_URL, SECRET_KEY, VAULT_MASTER_KEY, S3_ACCESS_KEY, S3_SECRET_KEY
+# When cloudSqlProxy.enabled=true with autoIamAuthn=true, DATABASE_URL points to 127.0.0.1:5432 with URL-encoded IAM user:
+#   postgresql+asyncpg://agenthub-backend%40your-project.iam@127.0.0.1:5432/agenthub
 existingSecretName: agenthub-runtime-secrets
+
+workloadIdentity:
+  gcpServiceAccount: "" # e.g. agenthub-backend@your-project.iam.gserviceaccount.com
+
+cloudSqlProxy:
+  enabled: false
+  image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.1
+  instanceConnectionName: "" # e.g. your-project:us-central1:agenthub-pg
+  autoIamAuthn: true
+  privateIp: true
+  port: 5432
 
 ingress:
   enabled: true

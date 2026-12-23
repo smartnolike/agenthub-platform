@@ -12,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { AgentsPanel } from "./features/agents/AgentsPanel";
+import { BillingPanel } from "./features/billing/BillingPanel";
 import { ChatPanel } from "./features/chat/ChatPanel";
 import { IamPanel } from "./features/iam/IamPanel";
 import { ModelsPanel } from "./features/models/ModelsPanel";
@@ -32,7 +33,6 @@ export default function App() {
   const [email, setEmail] = useState("admin@agenthub.local");
   const [password, setPassword] = useState("Admin123!ChangeMe");
   const [error, setError] = useState("");
-  const [billing, setBilling] = useState<any>(null);
 
   async function loadMe() {
     try {
@@ -52,13 +52,6 @@ export default function App() {
   useEffect(() => {
     if (token) loadMe();
   }, [token]);
-
-  useEffect(() => {
-    if (!token || !tenantId) return;
-    if (tab === "billing") {
-      apiFetch("/billing/summary").then(setBilling).catch((e) => setError(e.message));
-    }
-  }, [token, tenantId, tab]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -262,37 +255,13 @@ export default function App() {
         )}
 
         {tab === "billing" && (
-          <div className="space-y-5">
-            <div>
-              <h2 className="text-xl font-semibold text-white">配额与计费概览</h2>
-              <p className="text-xs text-zinc-400 mt-0.5">实时追踪当前租户月度预算、Token 消耗与成本利用率</p>
-            </div>
-            {billing && (
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5">
-                  <div className="text-xs text-zinc-400">当前账期</div>
-                  <div className="text-2xl font-semibold mt-1.5 text-white font-mono">{billing.month}</div>
-                </div>
-                <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5">
-                  <div className="text-xs text-zinc-400">已用费用 / 月度预算</div>
-                  <div className="text-2xl font-semibold mt-1.5 text-emerald-400 font-mono">
-                    ${billing.total_cost_usd.toFixed(4)}
-                    <span className="text-sm text-zinc-500"> / ${billing.monthly_budget_usd}</span>
-                  </div>
-                </div>
-                <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5">
-                  <div className="text-xs text-zinc-400">总请求次数</div>
-                  <div className="text-2xl font-semibold mt-1.5 text-white font-mono">{billing.total_requests}</div>
-                </div>
-                <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5">
-                  <div className="text-xs text-zinc-400">总 Token (In / Out)</div>
-                  <div className="text-2xl font-semibold mt-1.5 text-indigo-300 font-mono">
-                    {billing.total_input_tokens} / {billing.total_output_tokens}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+          <BillingPanel
+            tenantId={tenantId}
+            onInspectTrace={(traceId) => {
+              setInspectTraceId(traceId);
+              setTab("traces");
+            }}
+          />
         )}
       </main>
     </div>

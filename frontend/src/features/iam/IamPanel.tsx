@@ -218,7 +218,7 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
           <h2 className="text-xl font-semibold text-white flex items-center gap-2">
             <Shield className="w-5 h-5 text-indigo-400" /> IAM、多租户与凭据管理
           </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-zinc-400 mt-0.5">
             管理租户隔离、RBAC 成员权限、外部程序接入 API Key 与 AES-256-GCM 凭据保险箱
           </p>
         </div>
@@ -247,7 +247,7 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
       </div>
 
       {/* Sub-navigation */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
+      <div className="flex flex-wrap gap-2 border-b border-zinc-800 pb-3">
         {tabs.filter((t) => t.show).map((t) => (
           <button
             key={t.id}
@@ -255,7 +255,7 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
               subTab === t.id
                 ? "bg-indigo-600/20 text-indigo-300 border border-indigo-500/40"
-                : "text-slate-400 hover:text-slate-200 hover:bg-slate-900"
+                : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
             }`}
           >
             {t.icon}
@@ -269,9 +269,9 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
 
       {/* Tab 1: Members */}
       {subTab === "members" && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-950/80 text-slate-400 border-b border-slate-800">
+            <thead className="bg-zinc-950/80 text-zinc-400 border-b border-zinc-800">
               <tr>
                 <th className="px-4 py-3">成员</th>
                 <th className="px-4 py-3">Email</th>
@@ -279,9 +279,9 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
                 <th className="px-4 py-3 text-right">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-zinc-800/70">
               {members.map((m) => (
-                <tr key={m.user_id} className="hover:bg-slate-800/30">
+                <tr key={m.user_id} className="hover:bg-zinc-800/30">
                   <td className="px-4 py-3 font-medium text-white">
                     {m.display_name}
                     {m.is_platform_admin && (
@@ -290,15 +290,15 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
                       </span>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-slate-400">{m.email}</td>
+                  <td className="px-4 py-3 text-zinc-400">{m.email}</td>
                   <td className="px-4 py-3">
-                    <span className="px-2 py-0.5 rounded bg-slate-800 text-emerald-300">{m.role}</span>
+                    <span className="px-2 py-0.5 rounded bg-zinc-800 text-emerald-300">{m.role}</span>
                   </td>
                   <td className="px-4 py-3 text-right">
                     {!m.is_platform_admin && (
                       <button
                         onClick={() => handleRemoveMember(m.user_id)}
-                        className="text-slate-400 hover:text-rose-400 p-1"
+                        className="text-zinc-400 hover:text-rose-400 p-1"
                         title="移出租户"
                       >
                         <Trash2 className="w-3.5 h-3.5 inline" />
@@ -314,9 +314,9 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
 
       {/* Tab 2: API Keys */}
       {subTab === "api_keys" && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-950/80 text-slate-400 border-b border-slate-800">
+            <thead className="bg-zinc-950/80 text-zinc-400 border-b border-zinc-800">
               <tr>
                 <th className="px-4 py-3">名称</th>
                 <th className="px-4 py-3">Key 前缀</th>
@@ -325,13 +325,13 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
                 <th className="px-4 py-3 text-right">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-zinc-800/70">
               {apiKeys.map((k) => (
-                <tr key={k.id} className="hover:bg-slate-800/30">
+                <tr key={k.id} className="hover:bg-zinc-800/30">
                   <td className="px-4 py-3 font-medium text-white">{k.name}</td>
                   <td className="px-4 py-3 font-mono text-amber-300">{k.key_prefix}...</td>
-                  <td className="px-4 py-3 text-slate-400">{(k.scopes || []).join(", ")}</td>
-                  <td className="px-4 py-3 text-slate-500">{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "永不过期"}</td>
+                  <td className="px-4 py-3 text-zinc-400">{(k.scopes || []).join(", ")}</td>
+                  <td className="px-4 py-3 text-zinc-500">{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "永不过期"}</td>
                   <td className="px-4 py-3 text-right">
                     <button onClick={() => handleRevokeKey(k.id)} className="text-rose-400 hover:text-rose-300 text-xs">
                       吊销
@@ -341,7 +341,7 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
               ))}
               {apiKeys.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={5} className="px-4 py-8 text-center text-zinc-500">
                     暂无 API Key，点击右上角生成用于外部系统 / SDK 调用的租户级 Key。
                   </td>
                 </tr>
@@ -355,26 +355,26 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
       {subTab === "secrets" && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {secrets.map((s) => (
-            <div key={s.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col justify-between space-y-2">
+            <div key={s.id} className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 flex flex-col justify-between space-y-2">
               <div>
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-sm text-white flex items-center gap-1.5">
                     <Lock className="w-3.5 h-3.5 text-amber-400" /> {s.name}
                   </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-indigo-300">{s.scope}</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-indigo-300">{s.scope}</span>
                 </div>
-                <p className="text-xs text-slate-400 mt-1">{s.description || "AES-256-GCM 加密凭据"}</p>
+                <p className="text-xs text-zinc-400 mt-1">{s.description || "AES-256-GCM 加密凭据"}</p>
               </div>
-              <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
+              <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-500">
                 <span>key_version: v{s.key_version}</span>
-                <button onClick={() => handleDeleteSecret(s.id)} className="text-slate-400 hover:text-rose-400">
+                <button onClick={() => handleDeleteSecret(s.id)} className="text-zinc-400 hover:text-rose-400">
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
           ))}
           {secrets.length === 0 && (
-            <div className="col-span-full text-xs text-slate-500 bg-slate-900/50 border border-dashed border-slate-800 rounded-xl p-8 text-center">
+            <div className="col-span-full text-xs text-zinc-500 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-xl p-8 text-center">
               暂无加密凭据。
             </div>
           )}
@@ -385,13 +385,13 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
       {subTab === "tenants" && isPlatformAdmin && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {tenants.map((t) => (
-            <div key={t.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-1.5">
+            <div key={t.id} className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="font-medium text-sm text-white">{t.name}</span>
                 <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-300">{t.status}</span>
               </div>
               <div className="text-xs font-mono text-indigo-300">slug: {t.slug}</div>
-              <div className="text-[11px] text-slate-500 font-mono truncate">id: {t.id}</div>
+              <div className="text-[11px] text-zinc-500 font-mono truncate">id: {t.id}</div>
             </div>
           ))}
         </div>
@@ -401,17 +401,17 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
       <Modal open={showMemberModal} title="添加租户成员" subtitle="若邮箱尚未注册将自动创建用户并加入当前租户" onClose={() => setShowMemberModal(false)}>
         <form onSubmit={handleAddMember} className="space-y-3.5">
           <div>
-            <label className="block text-xs text-slate-400 mb-1">成员邮箱</label>
-            <input required className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="dev@corp.local" value={mEmail} onChange={(e) => setMEmail(e.target.value)} />
+            <label className="block text-xs text-zinc-400 mb-1">成员邮箱</label>
+            <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="dev@corp.local" value={mEmail} onChange={(e) => setMEmail(e.target.value)} />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">姓名（新用户可选）</label>
-              <input className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={mName} onChange={(e) => setMName(e.target.value)} />
+              <label className="block text-xs text-zinc-400 mb-1">姓名（新用户可选）</label>
+              <input className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mName} onChange={(e) => setMName(e.target.value)} />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">RBAC 角色</label>
-              <select className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={mRole} onChange={(e) => setMRole(e.target.value)}>
+              <label className="block text-xs text-zinc-400 mb-1">RBAC 角色</label>
+              <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mRole} onChange={(e) => setMRole(e.target.value)}>
                 <option value="tenant_admin">租户管理员 (tenant_admin)</option>
                 <option value="developer">开发者 (developer)</option>
                 <option value="member">普通成员 (member)</option>
@@ -419,11 +419,11 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
             </div>
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">初始密码（若为新用户必填）</label>
-            <input type="password" className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={mPassword} onChange={(e) => setMPassword(e.target.value)} />
+            <label className="block text-xs text-zinc-400 mb-1">初始密码（若为新用户必填）</label>
+            <input type="password" className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mPassword} onChange={(e) => setMPassword(e.target.value)} />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShowMemberModal(false)} className="px-4 py-2 text-xs rounded-lg bg-slate-800">取消</button>
+            <button type="button" onClick={() => setShowMemberModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800">取消</button>
             <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">添加成员</button>
           </div>
         </form>
@@ -436,14 +436,14 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
             <div className="text-xs text-amber-300 bg-amber-950/40 border border-amber-700/50 rounded-lg p-3">
               请立即复制下方 API Key，关闭弹窗后将无法再次查看明文：
             </div>
-            <div className="flex items-center gap-2 bg-slate-950 border border-slate-700 rounded-lg p-3">
+            <div className="flex items-center gap-2 bg-zinc-950 border border-zinc-700 rounded-lg p-3">
               <code className="text-xs text-emerald-300 break-all flex-1">{createdPlainKey}</code>
               <button
                 onClick={() => {
                   navigator.clipboard.writeText(createdPlainKey);
                   setCopied(true);
                 }}
-                className="bg-slate-800 hover:bg-slate-700 p-2 rounded-lg text-slate-200"
+                className="bg-zinc-800 hover:bg-zinc-700 p-2 rounded-lg text-zinc-200"
               >
                 {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
               </button>
@@ -455,15 +455,15 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
         ) : (
           <form onSubmit={handleCreateApiKey} className="space-y-3.5">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Key 名称</label>
-              <input required className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="如 ci-pipeline-bot" value={kName} onChange={(e) => setKName(e.target.value)} />
+              <label className="block text-xs text-zinc-400 mb-1">Key 名称</label>
+              <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="如 ci-pipeline-bot" value={kName} onChange={(e) => setKName(e.target.value)} />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">有效天数</label>
-              <input type="number" min={1} max={365} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={kDays} onChange={(e) => setKDays(Number(e.target.value))} />
+              <label className="block text-xs text-zinc-400 mb-1">有效天数</label>
+              <input type="number" min={1} max={365} className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={kDays} onChange={(e) => setKDays(Number(e.target.value))} />
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowKeyModal(false)} className="px-4 py-2 text-xs rounded-lg bg-slate-800">取消</button>
+              <button type="button" onClick={() => setShowKeyModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800">取消</button>
               <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">生成 Key</button>
             </div>
           </form>
@@ -475,27 +475,27 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
         <form onSubmit={handleCreateSecret} className="space-y-3.5">
           {isPlatformAdmin && (
             <div>
-              <label className="block text-xs text-slate-400 mb-1">作用域</label>
-              <select className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={sScope} onChange={(e) => setSScope(e.target.value)}>
+              <label className="block text-xs text-zinc-400 mb-1">作用域</label>
+              <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={sScope} onChange={(e) => setSScope(e.target.value)}>
                 <option value="tenant">当前租户私有 (tenant)</option>
                 <option value="global">全局共享 (global)</option>
               </select>
             </div>
           )}
           <div>
-            <label className="block text-xs text-slate-400 mb-1">凭据名称</label>
-            <input required className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="github-pat / mcp-bearer" value={sName} onChange={(e) => setSName(e.target.value)} />
+            <label className="block text-xs text-zinc-400 mb-1">凭据名称</label>
+            <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="github-pat / mcp-bearer" value={sName} onChange={(e) => setSName(e.target.value)} />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Token / API Key 明文</label>
-            <input required type="password" className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={sKeyVal} onChange={(e) => setSKeyVal(e.target.value)} />
+            <label className="block text-xs text-zinc-400 mb-1">Token / API Key 明文</label>
+            <input required type="password" className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={sKeyVal} onChange={(e) => setSKeyVal(e.target.value)} />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">备注（可选）</label>
-            <input className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" value={sDesc} onChange={(e) => setSDesc(e.target.value)} />
+            <label className="block text-xs text-zinc-400 mb-1">备注（可选）</label>
+            <input className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={sDesc} onChange={(e) => setSDesc(e.target.value)} />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShowSecretModal(false)} className="px-4 py-2 text-xs rounded-lg bg-slate-800">取消</button>
+            <button type="button" onClick={() => setShowSecretModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800">取消</button>
             <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">加密保存</button>
           </div>
         </form>
@@ -505,15 +505,15 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
       <Modal open={showTenantModal} title="新建企业租户 / 团队" subtitle="自动初始化独立隔离空间与默认配额策略" onClose={() => setShowTenantModal(false)}>
         <form onSubmit={handleCreateTenant} className="space-y-3.5">
           <div>
-            <label className="block text-xs text-slate-400 mb-1">租户 Slug（唯一标识）</label>
-            <input required className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono" placeholder="data-platform-team" value={tSlug} onChange={(e) => setTSlug(e.target.value)} />
+            <label className="block text-xs text-zinc-400 mb-1">租户 Slug（唯一标识）</label>
+            <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono" placeholder="data-platform-team" value={tSlug} onChange={(e) => setTSlug(e.target.value)} />
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">租户名称</label>
-            <input required className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" placeholder="数据平台研发部" value={tName} onChange={(e) => setTName(e.target.value)} />
+            <label className="block text-xs text-zinc-400 mb-1">租户名称</label>
+            <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="数据平台研发部" value={tName} onChange={(e) => setTName(e.target.value)} />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShowTenantModal(false)} className="px-4 py-2 text-xs rounded-lg bg-slate-800">取消</button>
+            <button type="button" onClick={() => setShowTenantModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800">取消</button>
             <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">创建租户</button>
           </div>
         </form>

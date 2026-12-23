@@ -6,6 +6,7 @@ from typing import Any
 
 from app.core.database import new_uuid
 from app.core.storage import get_storage
+from app.modules.runtime.checkpointer import get_checkpointer
 from app.modules.runtime.spi import AgentEvent, RunContext
 
 
@@ -198,9 +199,15 @@ class DeepAgentsHarness:
             model=chat_model,
             tools=tools,
             system_prompt=system_prompt,
+            checkpointer=get_checkpointer(),
         )
 
-        config = {"configurable": {"thread_id": ctx.thread_id}}
+        config = {
+            "configurable": {
+                "thread_id": f"{ctx.tenant_id}:{ctx.thread_id}",
+                "checkpoint_ns": ctx.agent_id,
+            }
+        }
         input_payload = {"messages": [("user", user_message)]}
 
         async for ev in agent_graph.astream_events(input_payload, config=config, version="v2"):
@@ -245,7 +252,33 @@ class DeepAgentsHarness:
         ctx: RunContext,
         resume_payload: dict[str, Any],
     ) -> AsyncIterator[AgentEvent]:
-        yield AgentEvent(
-            event_type="run.completed",
-            payload={"message": "HITL resume hook ready for Phase 2 approval workflow", "resume_payload": resume_payload},
+        if not ctx.model_binding or not ctx.model_binding.get("chat_model"):
+            yield AgentEvent(
+                event_type="run.completed",
+                payload={"message": "Dry-run resume completed", "resume_payload": resume_payload},
+            )
+            return
+
+        from deepagents import create_deep_agent
+        from langgraph.types import Command
+
+        system_prompt = _assemble_system_prompt(ctx)
+        agent_graph = create_deep_agent(
+            model=ctx.model_binding["chat_model"],
+            tools=self._build_langchain_tools(ctx),
+            system_prompt=system_prompt,
+            checkpointer=get_checkpointer(),
         )
+        config = {
+            "configurable": {
+                "thread_id": f"{ctx.tenant_id}:{ctx.thread_id}",
+                "checkpoint_ns": ctx.agent_id,
+            }
+        }
+        llm_span_id = str(new_uuid())
+        async for ev in agent_graph.astream_events(Command(resume=resume_payload), config=config, version="v2"):
+            if ev.get("event") == "on_chat_model_stream":
+                chunk = ev["data"].get("chunk")
+                content = getattr(chunk, "content", None)
+                if isinstance(content, str) and content:
+                    yield AgentEvent(event_type="llm.delta", span_id=llm_span_id, payload={"delta": content})

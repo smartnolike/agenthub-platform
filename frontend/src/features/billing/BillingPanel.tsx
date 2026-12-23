@@ -1,0 +1,346 @@
+import React, { useEffect, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  CreditCard,
+  Receipt,
+  Settings2,
+  ShieldCheck,
+} from "lucide-react";
+import { Modal } from "../../components/Modal";
+import { apiFetch } from "../../lib/api";
+
+interface BillingPanelProps {
+  tenantId: string;
+  onInspectTrace: (traceId: string) => void;
+}
+
+export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
+  const [summary, setSummary] = useState<any>(null);
+  const [quota, setQuota] = useState<any>(null);
+  const [groupBy, setGroupBy] = useState<"model" | "agent">("model");
+  const [breakdown, setBreakdown] = useState<any[]>([]);
+  const [ledger, setLedger] = useState<any[]>([]);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  // Edit Quota Modal
+  const [showQuotaModal, setShowQuotaModal] = useState(false);
+  const [qBudget, setQBudget] = useState("100");
+  const [qSoftRatio, setQSoftRatio] = useState("0.80");
+  const [qHardLimit, setQHardLimit] = useState(true);
+  const [qRpm, setQRpm] = useState(60);
+  const [qConcurrent, setQConcurrent] = useState(10);
+  const [qSandboxes, setQSandboxes] = useState(5);
+
+  async function loadAll() {
+    if (!tenantId) return;
+    setError("");
+    try {
+      const [sumRes, qRes] = await Promise.all([
+        apiFetch("/billing/summary"),
+        apiFetch("/billing/quota"),
+      ]);
+      setSummary(sumRes);
+      setQuota(qRes);
+      setQBudget(String(qRes.monthly_budget_usd));
+      setQSoftRatio(String(qRes.soft_alert_ratio));
+      setQHardLimit(Boolean(qRes.hard_limit_enabled));
+      setQRpm(qRes.rpm_limit);
+      setQConcurrent(qRes.max_concurrent_runs);
+      setQSandboxes(qRes.max_sandboxes);
+
+      // Admin-only breakdown & ledger (gracefully fallback for member role)
+      try {
+        const [bRes, lRes] = await Promise.all([
+          apiFetch(`/billing/breakdown?group_by=${groupBy}`),
+          apiFetch("/billing/ledger?limit=30"),
+        ]);
+        setBreakdown(bRes.items || []);
+        setLedger(lRes.items || []);
+      } catch {
+        setBreakdown([]);
+        setLedger([]);
+      }
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }
+
+  useEffect(() => {
+    loadAll();
+  }, [tenantId, groupBy]);
+
+  async function handleSaveQuota(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      await apiFetch("/billing/quota", {
+        method: "PUT",
+        body: JSON.stringify({
+          monthly_budget_usd: Number(qBudget),
+          soft_alert_ratio: Number(qSoftRatio),
+          hard_limit_enabled: qHardLimit,
+          rpm_limit: Number(qRpm),
+          max_concurrent_runs: Number(qConcurrent),
+          max_sandboxes: Number(qSandboxes),
+        }),
+      });
+      setShowQuotaModal(false);
+      setNotice("租户配额与熔断策略已更新");
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  const ratio = summary?.utilization_ratio || 0;
+  const pct = Math.min(100, Math.round(ratio * 100));
+  const softRatio = quota?.soft_alert_ratio ?? 0.8;
+  const barColor =
+    ratio >= 1
+      ? "bg-rose-500"
+      : ratio >= softRatio
+      ? "bg-amber-500"
+      : "bg-emerald-500";
+
+  const maxCost = Math.max(...breakdown.map((b) => Number(b.total_cost_usd || 0)), 0.00001);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-white flex items-center gap-2">
+            <CreditCard className="w-5 h-5 text-emerald-400" /> 配额与计费中心
+          </h2>
+          <p className="text-xs text-zinc-400 mt-0.5">
+            Redis 实时限流与月度预算硬熔断 · PostgreSQL 不可变账单流水与多维成本分账
+          </p>
+        </div>
+        <button
+          onClick={() => setShowQuotaModal(true)}
+          className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-medium px-3.5 py-2 rounded-xl transition"
+        >
+          <Settings2 className="w-3.5 h-3.5" /> 配置配额策略
+        </button>
+      </div>
+
+      {error && <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-xl p-3">{error}</div>}
+      {notice && <div className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-800 rounded-xl p-3">{notice}</div>}
+
+      {/* Top KPI Cards + Budget Progress */}
+      {summary && (
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div className="md:col-span-2 bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-zinc-400">当月已用费用 / 月度预算（{summary.month}）</span>
+              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-300">
+                {quota?.hard_limit_enabled ? (
+                  <>
+                    <ShieldCheck className="w-3 h-3 text-emerald-400" /> 硬熔断已开启
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle className="w-3 h-3 text-amber-400" /> 仅告警不熔断
+                  </>
+                )}
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between">
+              <div className="text-2xl font-semibold font-mono text-white">
+                ${Number(summary.total_cost_usd || 0).toFixed(4)}
+                <span className="text-sm text-zinc-500 font-normal"> / ${summary.monthly_budget_usd}</span>
+              </div>
+              <span className="text-xs font-mono text-zinc-400">{pct}%</span>
+            </div>
+            <div className="h-2 bg-zinc-950 rounded-full overflow-hidden border border-zinc-800">
+              <div className={`h-full rounded-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
+            </div>
+            {quota && (
+              <div className="flex flex-wrap gap-3 text-[11px] text-zinc-500 pt-1">
+                <span>RPM 上限: <strong className="text-zinc-300">{quota.rpm_limit}/min</strong></span>
+                <span>最大并发 Run: <strong className="text-zinc-300">{quota.max_concurrent_runs}</strong></span>
+                <span>最大 Sandbox: <strong className="text-zinc-300">{quota.max_sandboxes}</strong></span>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 flex flex-col justify-between">
+            <div className="text-xs text-zinc-400">总调用次数</div>
+            <div className="text-3xl font-semibold font-mono text-white mt-2">{summary.total_requests}</div>
+            <div className="text-[11px] text-zinc-500 mt-2">按 LLM Generation 实时计量</div>
+          </div>
+
+          <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 flex flex-col justify-between">
+            <div className="text-xs text-zinc-400">累计 Token (In / Out)</div>
+            <div className="text-xl font-semibold font-mono text-indigo-300 mt-2">
+              {Number(summary.total_input_tokens || 0).toLocaleString()}
+              <span className="text-zinc-600"> / </span>
+              {Number(summary.total_output_tokens || 0).toLocaleString()}
+            </div>
+            <div className="text-[11px] text-zinc-500 mt-2">自动按模型单价核算成本</div>
+          </div>
+        </div>
+      )}
+
+      {/* Breakdown & Ledger */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Cost Breakdown (5 cols) */}
+        <div className="lg:col-span-5 bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-indigo-400" /> 成本分账聚合
+            </h3>
+            <div className="flex bg-zinc-950 border border-zinc-800 rounded-lg p-0.5 text-[11px]">
+              <button
+                onClick={() => setGroupBy("model")}
+                className={`px-2.5 py-1 rounded-md transition ${groupBy === "model" ? "bg-indigo-600 text-white" : "text-zinc-400"}`}
+              >
+                按模型
+              </button>
+              <button
+                onClick={() => setGroupBy("agent")}
+                className={`px-2.5 py-1 rounded-md transition ${groupBy === "agent" ? "bg-indigo-600 text-white" : "text-zinc-400"}`}
+              >
+                按 Agent
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {breakdown.map((item) => {
+              const w = Math.max(4, Math.round((Number(item.total_cost_usd || 0) / maxCost) * 100));
+              return (
+                <div key={item.key} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-mono text-zinc-200 truncate max-w-[180px]">{item.key}</span>
+                    <span className="font-mono text-emerald-400">
+                      ${Number(item.total_cost_usd || 0).toFixed(5)}{" "}
+                      <span className="text-zinc-500">({item.requests}次)</span>
+                    </span>
+                  </div>
+                  <div className="h-1.5 bg-zinc-950 rounded-full overflow-hidden">
+                    <div className="h-full bg-indigo-500/80 rounded-full" style={{ width: `${w}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+            {breakdown.length === 0 && (
+              <div className="text-xs text-zinc-500 text-center py-8">暂无分账统计数据（需 tenant_admin 权限）</div>
+            )}
+          </div>
+        </div>
+
+        {/* Immutable Ledger (7 cols) */}
+        <div className="lg:col-span-7 bg-zinc-900/70 border border-zinc-800 rounded-2xl overflow-hidden flex flex-col">
+          <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+              <Receipt className="w-4 h-4 text-amber-400" /> 不可变账单流水（最近 30 条）
+            </h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-zinc-950/70 text-zinc-400 border-b border-zinc-800">
+                <tr>
+                  <th className="px-4 py-2.5">模型</th>
+                  <th className="px-4 py-2.5">Tokens (In/Out)</th>
+                  <th className="px-4 py-2.5">费用 (USD)</th>
+                  <th className="px-4 py-2.5 text-right">链路追踪</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/60">
+                {ledger.map((row) => (
+                  <tr key={row.id} className="hover:bg-zinc-800/30">
+                    <td className="px-4 py-2.5 font-mono text-zinc-200">{row.model_name}</td>
+                    <td className="px-4 py-2.5 font-mono text-zinc-400">
+                      {row.input_tokens} / {row.output_tokens}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-emerald-400">
+                      ${Number(row.total_cost_usd || 0).toFixed(6)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <button
+                        onClick={() => onInspectTrace(row.trace_id)}
+                        className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300"
+                      >
+                        <Activity className="w-3 h-3" /> Trace
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {ledger.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
+                      暂无账单流水记录
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Edit Quota Modal */}
+      <Modal
+        open={showQuotaModal}
+        title="配置租户配额与熔断策略"
+        subtitle="修改后实时生效，Redis 限流器与月度预算守卫将立即按新策略执行"
+        onClose={() => setShowQuotaModal(false)}
+      >
+        <form onSubmit={handleSaveQuota} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">月度费用预算上限 (USD)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                required
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white"
+                value={qBudget}
+                onChange={(e) => setQBudget(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">软告警阈值 (0.0 ~ 1.0)</label>
+              <input
+                type="number"
+                step="0.05"
+                min="0"
+                max="1"
+                required
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white"
+                value={qSoftRatio}
+                onChange={(e) => setQSoftRatio(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">RPM 限流 (/分)</label>
+              <input type="number" min="1" className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white" value={qRpm} onChange={(e) => setQRpm(Number(e.target.value))} />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">最大并发 Run</label>
+              <input type="number" min="1" className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white" value={qConcurrent} onChange={(e) => setQConcurrent(Number(e.target.value))} />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">最大沙箱数</label>
+              <input type="number" min="1" className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white" value={qSandboxes} onChange={(e) => setQSandboxes(Number(e.target.value))} />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-zinc-200 bg-zinc-950 border border-zinc-800 rounded-xl p-3 cursor-pointer">
+            <input type="checkbox" checked={qHardLimit} onChange={(e) => setQHardLimit(e.target.checked)} />
+            开启月度预算硬熔断（达到 100% 预算上限时自动拦截新请求并返回 HTTP 429）
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setShowQuotaModal(false)} className="px-4 py-2 text-xs rounded-xl bg-zinc-800">取消</button>
+            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-xl bg-indigo-600 hover:bg-indigo-500">保存策略</button>
+          </div>
+        </form>
+      </Modal>
+    </div>
+  );
+}

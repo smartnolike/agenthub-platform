@@ -51,7 +51,7 @@ async def list_providers(
 ):
     res = await db.execute(
         select(ModelProvider)
-        .where(or_(ModelProvider.scope == "global", ModelProvider.tenant_id == ctx.tenant_id))
+        .where(ModelProvider.enabled.is_(True), or_(ModelProvider.scope == "global", ModelProvider.tenant_id == ctx.tenant_id))
         .order_by(ModelProvider.created_at.desc())
     )
     return {
@@ -110,6 +110,24 @@ async def test_provider(
     return {"ok": ok}
 
 
+@router.delete("/providers/{provider_id}")
+async def delete_provider(
+    provider_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("tenant_admin")),
+    db: AsyncSession = Depends(get_db),
+):
+    provider = await db.get(ModelProvider, provider_id)
+    if not provider:
+        raise AppError("RESOURCE_NOT_FOUND", "Provider not found", 404)
+    if provider.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can delete global provider", 403)
+    if provider.scope == "tenant" and provider.tenant_id != ctx.tenant_id and not ctx.is_platform_admin:
+        raise AppError("TENANT_FORBIDDEN", "Provider belongs to another tenant", 403)
+    provider.enabled = False
+    await db.commit()
+    return {"status": "deleted"}
+
+
 @router.post("/configs", status_code=201)
 async def create_model_config(
     body: ModelConfigCreate,
@@ -138,6 +156,24 @@ async def create_model_config(
     db.add(cfg)
     await db.commit()
     return {"id": str(cfg.id), "alias": cfg.alias, "model_id": cfg.model_id, "scope": cfg.scope}
+
+
+@router.delete("/configs/{config_id}")
+async def delete_model_config(
+    config_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("tenant_admin")),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await db.get(ModelConfig, config_id)
+    if not cfg:
+        raise AppError("RESOURCE_NOT_FOUND", "ModelConfig not found", 404)
+    if cfg.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can delete global model config", 403)
+    if cfg.scope == "tenant" and cfg.tenant_id != ctx.tenant_id and not ctx.is_platform_admin:
+        raise AppError("TENANT_FORBIDDEN", "ModelConfig belongs to another tenant", 403)
+    cfg.enabled = False
+    await db.commit()
+    return {"status": "deleted"}
 
 
 @router.get("/resolved")

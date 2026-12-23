@@ -18,6 +18,7 @@ from app.modules.mcp.router import router as mcp_router
 from app.modules.models.router import router as models_router
 from app.modules.observability.collector import trace_collector
 from app.modules.observability.router import router as traces_router
+from app.modules.runtime.checkpointer import close_checkpointer, init_checkpointer
 from app.modules.runtime.deepagents_harness import DeepAgentsHarness
 from app.modules.runtime.router import router as runtime_router
 from app.modules.runtime.spi import harness_registry
@@ -63,7 +64,10 @@ async def lifespan(app: FastAPI):
             await conn.run_sync(Base.metadata.create_all)
         await _bootstrap_initial_data()
 
+    await init_checkpointer()
+
     yield
+    await close_checkpointer()
     await trace_collector.stop()
 
 

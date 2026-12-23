@@ -119,7 +119,7 @@ flowchart TD
 避免业务代码直接耦合具体 LLM SDK，所有模型调用通过内部 `ModelGateway` 统一解析。
 
 * **两层抽象**：
-  1. **`ModelProvider`（提供商连接）**：管理连接类型（`openai_compatible`、`anthropic`、`google_genai`、`azure_openai`、`bedrock`、`vertex_ai`、`ollama` 等）、`base_url`、加密凭据、自定义 Header 与健康检查。通过注册 `ProviderAdapter` 插件类即可扩展新提供商。
+  1. **`ModelProvider`（提供商连接）**：已内置 `openai_compatible`、`anthropic`、`google_genai`、`vertex_ai`（支持 GKE Workload Identity ADC 免密与 Service Account JSON）四大适配器，通过注册 `ProviderAdapter` 插件类可扩展新提供商。
   2. **`ModelConfig`（逻辑模型）**：绑定某个 Provider 下的具体模型 ID（如 `claude-sonnet-4-6`、`gpt-5`、`gemini-2.5-pro`），配置上下文窗口、能力标签（`tools`、`vision`、`reasoning`）、默认参数以及**输入/输出 Token 单价**。
 * **与 Harness 对接**：`ModelGateway.resolve_chat_model(tenant_id, model_id)` 根据目标 Harness 类型返回适配好的客户端实例（例如给 `deepagents` 返回 LangChain `BaseChatModel`，并挂载统一的 Token/成本回调拦截器）。
 
@@ -202,9 +202,9 @@ class AgentHarness(Protocol):
   * `skill.loaded`（记录渐进式 Skill 加载）
   * `subagent.spawned` / `subagent.completed`（适配 `deepagents` 子 Agent 委派）
 * **首个实现 `DeepAgentsHarness`**：
-  * 底层调用 LangChain `deepagents`（`create_deep_agent`），使用 PostgreSQL Checkpointer 持久化会话状态。
-  * 将 `ModelGateway` 解析出的模型、MCP Tools、渐进式 Skill 读取工具、以及 Sandbox 执行工具挂载给 `deepagents`。
-  * 通过 LangGraph `astream_events` 将内部节点事件实时映射为平台标准的 `AgentEvent`。
+  * 底层调用 LangChain `deepagents`（`create_deep_agent`），通过全局 `AsyncConnectionPool` 挂载 **`AsyncPostgresSaver` Checkpointer**（独立隔离在 PostgreSQL `langgraph_cp` Schema，避免与 Alembic 业务迁移冲突；本地单测自动降级 `MemorySaver`）。
+  * 使用复合键 `thread_id = "{tenant_id}:{thread_id}"` + `checkpoint_ns = agent_id` 保证多租户多轮对话记忆与状态强隔离；`resume_run` 基于 `langgraph.types.Command(resume=...)` 支持 HITL 断点续跑。
+  * 支持对话级动态覆盖 `model_override` 与 `reasoning_effort`（`off | low | medium | high`），将 `ModelGateway` 解析出的模型、MCP Tools、渐进式 Skill 读取工具以及懒加载 Sandbox 执行工具统一挂载给 `deepagents`，并通过 `astream_events` 映射为标准 `AgentEvent`。
 
 #### B. `SandboxProvider` 可插拔沙箱抽象
 
@@ -315,7 +315,7 @@ erDiagram
 ### 技术栈总览
 * **后端**：Python 3.12+、FastAPI、Pydantic v2、SQLAlchemy 2.0 (Async) + Alembic、`deepagents` + LangGraph、httpx、ARQ / Taskiq（基于 Redis 的轻量异步 Worker）。
 * **前端**：Vite + React 19 + TypeScript + Tailwind CSS + shadcn/ui + TanStack Router & TanStack Query（纯 SPA 静态打包，Nginx 托管，零多余 Node 进程）。
-* **数据与部署**：PostgreSQL 16 (`pgvector` 镜像)、Redis 7、RustFS (S3 兼容对象存储) / GCS、Docker Compose（本地与轻量私有化）/ Helm Chart（K8s & GKE Agent Sandbox）。
+* **数据与部署**：PostgreSQL 16 (`pgvector` 镜像)、Redis 7、RustFS (S3 兼容对象存储) / GCS、Docker Compose（本地与轻量私有化）/ Helm Chart（K8s & GKE Agent Sandbox，支持 **Cloud SQL Auth Proxy Native Sidecar + `--auto-iam-authn`** 配合 Workload Identity 实现零密码 IAM 连接 Cloud SQL）。
 
 ### 推荐目录结构
 
@@ -344,14 +344,14 @@ agenthub-platform/
 │   ├── src/
 │   │   ├── app/                        # 路由与全局 Layout (租户切换器、侧边栏)
 │   │   ├── features/
-│   │   │   ├── chat/                   # 沉浸式对话工作台 (多会话历史 / 可折叠步骤 / 一键跳 Trace)
-│   │   │   ├── agents/                 # Agent Hub、编排绑定、版本发布/回滚与安全归档删除
-│   │   │   ├── skills/                 # Skill 市场 (纯指令 / 压缩包上传 / GitHub 导入 / 版本回滚)
-│   │   │   ├── tools/                  # 自定义 Tools 与 MCP 管理 (Streamable HTTP/SSE 同步)
-│   │   │   ├── models/                 # 模型网关、Provider 连通测试与 Vault 凭据
-│   │   │   ├── traces/                 # 类 Langfuse Trace 列表 & Loop 瀑布流详情
-│   │   │   ├── billing/                # 租户配额、预算告警与费用分账看板
-│   │   │   └── iam/                    # 多租户管理、RBAC 成员、API Key 与加密凭据 Vault
+│   │   │   ├── chat/                   # 沉浸式对话工作台 (多会话历史 / 模型与思考级别切换 / 可折叠步骤 / 一键跳 Trace)
+│   │   │   ├── agents/                 # Agent Hub、双 Tab 编排绑定、独立沙箱策略开关、模板 Fork、版本发布/回滚与软归档
+│   │   │   ├── skills/                 # Skill 市场 (纯指令 / 压缩包上传 / GitHub 导入与同步 / 文件预览 / 版本回滚)
+│   │   │   ├── tools/                  # 自定义 Tools (含在线试运行) 与 MCP 管理 (Streamable HTTP/SSE 同步)
+│   │   │   ├── models/                 # 模型网关 (含 Vertex AI / OpenAI / Anthropic / Gemini)、连通测试与 Vault 凭据
+│   │   │   ├── traces/                 # Langfuse 风格三栏链式瀑布流 Trace、格式化 Inspector 与版本对比 (v1 vs v2)
+│   │   │   ├── billing/                # 租户配额策略编辑、预算进度条、按模型/Agent 成本分账与账单流水
+│   │   │   └── iam/                    # 多租户管理 (创建自动绑定管理员)、RBAC 成员、API Key 与加密凭据 Vault
 │   │   └── components/                 # shadcn/ui 通用组件
 │   └── package.json
 ├── deploy/

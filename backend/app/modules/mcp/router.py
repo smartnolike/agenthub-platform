@@ -103,3 +103,21 @@ async def sync_mcp_server(
     server.sync_status = "ok"
     await db.commit()
     return {"id": str(server.id), "tool_count": len(tools), "tools": tools}
+
+
+@router.delete("/{server_id}")
+async def delete_mcp_server(
+    server_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("developer")),
+    db: AsyncSession = Depends(get_db),
+):
+    server = await db.get(McpServer, server_id)
+    if not server:
+        raise AppError("RESOURCE_NOT_FOUND", "MCP server not found", 404)
+    if server.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can delete global MCP server", 403)
+    if server.scope == "tenant" and server.tenant_id != ctx.tenant_id and not ctx.is_platform_admin:
+        raise AppError("TENANT_FORBIDDEN", "MCP server belongs to another tenant", 403)
+    server.enabled = False
+    await db.commit()
+    return {"status": "deleted"}
