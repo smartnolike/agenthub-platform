@@ -23,7 +23,12 @@ class ModelProviderAdapter(Protocol):
         default_params: dict[str, Any],
         extra_headers: dict[str, str],
         extra_config: dict[str, Any],
+        reasoning_effort: str | None = None,
     ) -> Any: ...
+
+
+_GEMINI_THINKING_BUDGET = {"off": 0, "low": 1024, "medium": 4096, "high": 12288}
+_ANTHROPIC_THINKING_BUDGET = {"low": 1024, "medium": 4096, "high": 10240}
 
 
 class OpenAICompatibleAdapter:
@@ -37,15 +42,24 @@ class OpenAICompatibleAdapter:
             resp = await client.get(url, headers=headers)
             return resp.status_code < 400
 
-    def build_langchain_model(self, model_id, base_url, secret, default_params, extra_headers, extra_config):
+    def build_langchain_model(
+        self, model_id, base_url, secret, default_params, extra_headers, extra_config, reasoning_effort=None
+    ):
         from langchain_openai import ChatOpenAI
+
+        params = dict(default_params or {})
+        params.setdefault("stream_usage", True)
+        if reasoning_effort and reasoning_effort != "off" and any(
+            k in model_id.lower() for k in ("o1", "o3", "o4", "gpt-5", "reasoner")
+        ):
+            params.setdefault("reasoning_effort", reasoning_effort)
 
         return ChatOpenAI(
             model=model_id,
             api_key=secret.get("api_key", "dummy"),
             base_url=base_url,
             default_headers=extra_headers or None,
-            **default_params,
+            **params,
         )
 
 
@@ -55,7 +69,9 @@ class AnthropicAdapter:
     async def health_check(self, base_url: str | None, secret: dict[str, Any], extra_config: dict[str, Any]) -> bool:
         return bool(secret.get("api_key"))
 
-    def build_langchain_model(self, model_id, base_url, secret, default_params, extra_headers, extra_config):
+    def build_langchain_model(
+        self, model_id, base_url, secret, default_params, extra_headers, extra_config, reasoning_effort=None
+    ):
         from langchain_anthropic import ChatAnthropic
 
         kwargs: dict[str, Any] = {
@@ -65,6 +81,10 @@ class AnthropicAdapter:
         }
         if base_url:
             kwargs["base_url"] = base_url
+        if reasoning_effort in _ANTHROPIC_THINKING_BUDGET and "thinking" not in kwargs:
+            budget = _ANTHROPIC_THINKING_BUDGET[reasoning_effort]
+            kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
+            kwargs.setdefault("max_tokens", budget + 4096)
         return ChatAnthropic(**kwargs)
 
 
@@ -74,14 +94,19 @@ class GoogleGenAIAdapter:
     async def health_check(self, base_url: str | None, secret: dict[str, Any], extra_config: dict[str, Any]) -> bool:
         return bool(secret.get("api_key"))
 
-    def build_langchain_model(self, model_id, base_url, secret, default_params, extra_headers, extra_config):
+    def build_langchain_model(
+        self, model_id, base_url, secret, default_params, extra_headers, extra_config, reasoning_effort=None
+    ):
         from langchain_google_genai import ChatGoogleGenerativeAI
 
-        return ChatGoogleGenerativeAI(
-            model=model_id,
-            google_api_key=secret.get("api_key", ""),
+        kwargs: dict[str, Any] = {
+            "model": model_id,
+            "google_api_key": secret.get("api_key", ""),
             **default_params,
-        )
+        }
+        if reasoning_effort in _GEMINI_THINKING_BUDGET and "thinking_budget" not in kwargs:
+            kwargs["thinking_budget"] = _GEMINI_THINKING_BUDGET[reasoning_effort]
+        return ChatGoogleGenerativeAI(**kwargs)
 
 
 class VertexAIAdapter:
@@ -123,7 +148,9 @@ class VertexAIAdapter:
         default_creds, _ = google.auth.default()
         return default_creds is not None
 
-    def build_langchain_model(self, model_id, base_url, secret, default_params, extra_headers, extra_config):
+    def build_langchain_model(
+        self, model_id, base_url, secret, default_params, extra_headers, extra_config, reasoning_effort=None
+    ):
         from langchain_google_genai import ChatGoogleGenerativeAI
 
         project = extra_config.get("project_id") or extra_config.get("project")
@@ -136,6 +163,8 @@ class VertexAIAdapter:
             "location": location,
             **default_params,
         }
+        if reasoning_effort in _GEMINI_THINKING_BUDGET and "thinking_budget" not in kwargs:
+            kwargs["thinking_budget"] = _GEMINI_THINKING_BUDGET[reasoning_effort]
         if creds is not None:
             kwargs["credentials"] = creds
         return ChatGoogleGenerativeAI(**kwargs)

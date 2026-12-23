@@ -1,20 +1,213 @@
 import json
 import uuid
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db
+from app.core.database import get_db, utcnow
 from app.core.exceptions import AppError
 from app.core.storage import get_storage
+from app.modules.agents.models import Agent
+from app.modules.billing.models import BillingMonthlyRollup, TenantQuota, UsageLedger
+from app.modules.billing.service import current_billing_month
 from app.modules.iam.deps import RequestContext, require_role
+from app.modules.mcp.models import McpServer
 from app.modules.observability.models import Span, Trace
+from app.modules.runtime.models import SandboxSession
+from app.modules.skills.models import Skill
+from app.modules.tools.models import CustomTool
 
-router = APIRouter(prefix="/traces", tags=["Observability (Traces)"])
+router = APIRouter(tags=["Observability & Dashboard"])
 
 
-@router.get("")
+@router.get("/dashboard/overview")
+async def get_dashboard_overview(
+    days: int = Query(default=7, ge=1, le=90),
+    ctx: RequestContext = Depends(require_role("member")),
+    db: AsyncSession = Depends(get_db),
+):
+    assert ctx.tenant_id is not None
+    now = utcnow()
+    since = now - timedelta(days=days)
+
+    # 1. Traces in window
+    t_rows = (
+        await db.execute(
+            select(Trace)
+            .where(Trace.tenant_id == ctx.tenant_id, Trace.started_at >= since)
+            .order_by(Trace.started_at.desc())
+        )
+    ).scalars().all()
+
+    total_runs = len(t_rows)
+    ok_runs = sum(1 for t in t_rows if t.status == "ok")
+    err_runs = sum(1 for t in t_rows if t.status == "error")
+    latencies = sorted(t.latency_ms for t in t_rows if t.latency_ms is not None)
+    avg_latency_ms = round(sum(latencies) / len(latencies), 1) if latencies else 0.0
+    p95_latency_ms = latencies[int(len(latencies) * 0.95)] if latencies else 0
+    window_tokens = sum((t.total_input_tokens or 0) + (t.total_output_tokens or 0) for t in t_rows)
+
+    # Daily trend buckets
+    daily_map: dict[str, dict] = {}
+    for i in range(days - 1, -1, -1):
+        day_str = (now - timedelta(days=i)).strftime("%Y-%m-%d")
+        daily_map[day_str] = {"date": day_str, "runs": 0, "errors": 0, "tokens": 0, "cost_usd": 0.0}
+
+    agent_agg: dict[str, dict] = {}
+    for t in t_rows:
+        dkey = t.started_at.strftime("%Y-%m-%d")
+        if dkey in daily_map:
+            daily_map[dkey]["runs"] += 1
+            if t.status == "error":
+                daily_map[dkey]["errors"] += 1
+            daily_map[dkey]["tokens"] += (t.total_input_tokens or 0) + (t.total_output_tokens or 0)
+            daily_map[dkey]["cost_usd"] += float(t.total_cost_usd or 0)
+
+        aid = str(t.agent_id) if t.agent_id else "unknown"
+        if aid not in agent_agg:
+            agent_agg[aid] = {"agent_id": aid, "name": t.name.split(" (")[0], "runs": 0, "errors": 0, "tokens": 0, "cost_usd": 0.0, "lat_sum": 0}
+        agent_agg[aid]["runs"] += 1
+        if t.status == "error":
+            agent_agg[aid]["errors"] += 1
+        agent_agg[aid]["tokens"] += (t.total_input_tokens or 0) + (t.total_output_tokens or 0)
+        agent_agg[aid]["cost_usd"] += float(t.total_cost_usd or 0)
+        agent_agg[aid]["lat_sum"] += t.latency_ms or 0
+
+    top_agents = sorted(
+        [
+            {
+                "agent_id": v["agent_id"],
+                "name": v["name"],
+                "runs": v["runs"],
+                "errors": v["errors"],
+                "tokens": v["tokens"],
+                "cost_usd": round(v["cost_usd"], 6),
+                "avg_latency_ms": round(v["lat_sum"] / v["runs"], 1) if v["runs"] else 0.0,
+            }
+            for v in agent_agg.values()
+        ],
+        key=lambda x: x["runs"],
+        reverse=True,
+    )[:6]
+
+    # 2. Monthly Billing & Quota
+    month = current_billing_month()
+    quota = await db.get(TenantQuota, ctx.tenant_id)
+    rollup = (
+        await db.execute(
+            select(BillingMonthlyRollup).where(
+                BillingMonthlyRollup.tenant_id == ctx.tenant_id,
+                BillingMonthlyRollup.billing_month == month,
+            )
+        )
+    ).scalar_one_or_none()
+    month_spend = float(rollup.total_cost_usd) if rollup else 0.0
+    month_budget = float(quota.monthly_budget_usd) if quota else 100.0
+
+    # 3. Model usage breakdown from ledger
+    model_rows = (
+        await db.execute(
+            select(
+                UsageLedger.model_name,
+                func.count(UsageLedger.id).label("requests"),
+                func.sum(UsageLedger.input_tokens + UsageLedger.output_tokens).label("tokens"),
+                func.sum(UsageLedger.total_cost_usd).label("cost_usd"),
+            )
+            .where(UsageLedger.tenant_id == ctx.tenant_id, UsageLedger.created_at >= since)
+            .group_by(UsageLedger.model_name)
+        )
+    ).all()
+    model_usage = sorted(
+        [
+            {
+                "model_name": r.model_name,
+                "requests": r.requests,
+                "tokens": int(r.tokens or 0),
+                "cost_usd": round(float(r.cost_usd or 0), 6),
+            }
+            for r in model_rows
+        ],
+        key=lambda x: x["requests"],
+        reverse=True,
+    )
+
+    # 4. Asset & Active Sandbox counts
+    agents_all = (
+        await db.execute(
+            select(Agent).where(Agent.status != "archived", or_(Agent.scope == "global", Agent.tenant_id == ctx.tenant_id))
+        )
+    ).scalars().all()
+    skills_count = (
+        await db.execute(
+            select(func.count(Skill.id)).where(Skill.enabled.is_(True), or_(Skill.scope == "global", Skill.tenant_id == ctx.tenant_id))
+        )
+    ).scalar_one()
+    tools_count = (
+        await db.execute(
+            select(func.count(CustomTool.id)).where(CustomTool.enabled.is_(True), or_(CustomTool.scope == "global", CustomTool.tenant_id == ctx.tenant_id))
+        )
+    ).scalar_one()
+    mcp_count = (
+        await db.execute(
+            select(func.count(McpServer.id)).where(McpServer.enabled.is_(True), or_(McpServer.scope == "global", McpServer.tenant_id == ctx.tenant_id))
+        )
+    ).scalar_one()
+    active_sandboxes = (
+        await db.execute(
+            select(func.count(SandboxSession.id)).where(
+                SandboxSession.tenant_id == ctx.tenant_id,
+                SandboxSession.status.in_(["creating", "ready"]),
+            )
+        )
+    ).scalar_one()
+
+    return {
+        "days": days,
+        "kpis": {
+            "total_runs": total_runs,
+            "ok_runs": ok_runs,
+            "error_runs": err_runs,
+            "success_rate": round((ok_runs / total_runs) * 100, 1) if total_runs else 100.0,
+            "avg_latency_ms": avg_latency_ms,
+            "p95_latency_ms": p95_latency_ms,
+            "window_tokens": window_tokens,
+            "month": month,
+            "month_spend_usd": round(month_spend, 6),
+            "month_budget_usd": month_budget,
+            "budget_utilization": round(month_spend / month_budget, 4) if month_budget > 0 else 0.0,
+        },
+        "assets": {
+            "total_agents": len(agents_all),
+            "published_agents": sum(1 for a in agents_all if a.status == "published"),
+            "skills": skills_count,
+            "tools": tools_count,
+            "mcp_servers": mcp_count,
+            "active_sandboxes": active_sandboxes,
+            "max_sandboxes": quota.max_sandboxes if quota else 5,
+        },
+        "daily_trend": list(daily_map.values()),
+        "top_agents": top_agents,
+        "model_usage": model_usage,
+        "recent_traces": [
+            {
+                "id": str(t.id),
+                "name": t.name,
+                "status": t.status,
+                "harness_type": t.harness_type,
+                "input_preview": t.input_preview,
+                "tokens": (t.total_input_tokens or 0) + (t.total_output_tokens or 0),
+                "cost_usd": float(t.total_cost_usd or 0),
+                "latency_ms": t.latency_ms,
+                "started_at": t.started_at,
+            }
+            for t in t_rows[:8]
+        ],
+    }
+
+
+@router.get("/traces")
 async def list_traces(
     agent_id: uuid.UUID | None = Query(default=None),
     agent_version_id: uuid.UUID | None = Query(default=None),
@@ -57,7 +250,7 @@ async def list_traces(
     }
 
 
-@router.get("/compare")
+@router.get("/traces/compare")
 async def compare_agent_versions(
     agent_id: uuid.UUID = Query(...),
     v1: uuid.UUID = Query(...),
@@ -90,7 +283,7 @@ async def compare_agent_versions(
     return {"agent_id": str(agent_id), "v1": await _stats(v1), "v2": await _stats(v2)}
 
 
-@router.get("/{trace_id}")
+@router.get("/traces/{trace_id}")
 async def get_trace_detail(
     trace_id: uuid.UUID,
     ctx: RequestContext = Depends(require_role("member")),
@@ -144,7 +337,7 @@ async def get_trace_detail(
     }
 
 
-@router.get("/{trace_id}/spans/{span_id}/payload")
+@router.get("/traces/{trace_id}/spans/{span_id}/payload")
 async def get_offloaded_span_payload(
     trace_id: uuid.UUID,
     span_id: uuid.UUID,

@@ -62,6 +62,7 @@ async def list_providers(
                 "name": p.name,
                 "provider_type": p.provider_type,
                 "base_url": p.base_url,
+                "extra_config": p.extra_config,
                 "enabled": p.enabled,
             }
             for p in res.scalars()

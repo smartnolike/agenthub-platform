@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { CheckCircle2, Cpu, KeyRound, Plug, Plus, RefreshCw, Trash2, XCircle } from "lucide-react";
+import { ConfirmModal } from "../../components/ConfirmModal";
 import { Modal } from "../../components/Modal";
+import { Toast } from "../../components/Toast";
 import { apiFetch } from "../../lib/api";
 
 interface ModelsPanelProps {
@@ -26,6 +28,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
   const [showProviderModal, setShowProviderModal] = useState(false);
   const [showModelModal, setShowModelModal] = useState(false);
   const [showSecretModal, setShowSecretModal] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: "provider" | "model"; item: any } | null>(null);
 
   // Provider form
   const [pScope, setPScope] = useState("tenant");
@@ -176,24 +179,19 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
     }
   }
 
-  async function handleDeleteProvider(p: any) {
-    if (!window.confirm(`确定要删除 Provider「${p.name}」吗？`)) return;
+  async function executeConfirmDelete() {
+    if (!confirmDelete) return;
+    const { kind, item } = confirmDelete;
+    setConfirmDelete(null);
     setError("");
     try {
-      await apiFetch(`/models/providers/${p.id}`, { method: "DELETE" });
-      setNotice(`Provider「${p.name}」已删除`);
-      await loadAll();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  }
-
-  async function handleDeleteModel(m: any) {
-    if (!window.confirm(`确定要删除模型配置「${m.display_name}」吗？`)) return;
-    setError("");
-    try {
-      await apiFetch(`/models/configs/${m.id}`, { method: "DELETE" });
-      setNotice(`模型「${m.display_name}」已删除`);
+      if (kind === "provider") {
+        await apiFetch(`/models/providers/${item.id}`, { method: "DELETE" });
+        setNotice(`Provider「${item.name}」已删除`);
+      } else {
+        await apiFetch(`/models/configs/${item.id}`, { method: "DELETE" });
+        setNotice(`模型「${item.display_name}」已删除`);
+      }
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -248,8 +246,8 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
         </div>
       </div>
 
-      {error && <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-lg p-3">{error}</div>}
-      {notice && <div className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-800 rounded-lg p-3">{notice}</div>}
+      <Toast message={notice} type="success" onClose={() => setNotice("")} />
+      {error && <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-xl p-3">{error}</div>}
 
       {/* Providers Section */}
       <div className="space-y-3">
@@ -265,13 +263,17 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
                   <span className="font-medium text-sm text-white">{p.name}</span>
                   <div className="flex items-center gap-1.5">
                     <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-emerald-300">{p.scope}</span>
-                    <button onClick={() => handleDeleteProvider(p)} className="text-zinc-500 hover:text-rose-400 p-1 rounded" title="删除 Provider">
+                    <button onClick={() => setConfirmDelete({ kind: "provider", item: p })} className="text-zinc-500 hover:text-rose-400 p-1 rounded" title="删除 Provider">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
                 <div className="text-xs text-indigo-300">{p.provider_type}</div>
-                <div className="text-[11px] text-zinc-500 truncate">{p.base_url || "Default Official Endpoint"}</div>
+                <div className="text-[11px] font-mono text-zinc-400 truncate">
+                  {p.provider_type === "vertex_ai"
+                    ? `project: ${p.extra_config?.project_id || "ADC"} · ${p.extra_config?.location || "us-central1"}`
+                    : p.base_url || "Default Official Endpoint"}
+                </div>
                 <div className="pt-2 flex items-center justify-between border-t border-zinc-800/80">
                   <button
                     onClick={() => handleTestProvider(p.id)}
@@ -309,7 +311,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
                 <span className="font-medium text-sm text-white">{m.display_name}</span>
                 <div className="flex items-center gap-1.5">
                   <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-indigo-300">{m.scope}</span>
-                  <button onClick={() => handleDeleteModel(m)} className="text-zinc-500 hover:text-rose-400 p-1 rounded" title="删除模型配置">
+                  <button onClick={() => setConfirmDelete({ kind: "model", item: m })} className="text-zinc-500 hover:text-rose-400 p-1 rounded" title="删除模型配置">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -492,6 +494,13 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
           </div>
         </form>
       </Modal>
+      <ConfirmModal
+        open={Boolean(confirmDelete)}
+        title={confirmDelete?.kind === "provider" ? "删除 Model Provider" : "删除逻辑模型配置"}
+        description={`确定要删除「${confirmDelete?.kind === "provider" ? confirmDelete?.item?.name : confirmDelete?.item?.display_name}」吗？`}
+        onConfirm={executeConfirmDelete}
+        onCancel={() => setConfirmDelete(null)}
+      />
     </div>
   );
 }

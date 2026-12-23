@@ -12,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { Modal } from "../../components/Modal";
+import { Toast } from "../../components/Toast";
 import { apiFetch } from "../../lib/api";
 
 interface IamPanelProps {
@@ -264,8 +265,8 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
         ))}
       </div>
 
-      {error && <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-lg p-3">{error}</div>}
-      {notice && <div className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-800 rounded-lg p-3">{notice}</div>}
+      <Toast message={notice} type="success" onClose={() => setNotice("")} />
+      {error && <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-xl p-3">{error}</div>}
 
       {/* Tab 1: Members */}
       {subTab === "members" && (

@@ -4,10 +4,42 @@ import time
 from collections.abc import AsyncIterator
 from typing import Any
 
+from pydantic import BaseModel, Field, create_model
+
 from app.core.database import new_uuid
 from app.core.storage import get_storage
 from app.modules.runtime.checkpointer import get_checkpointer
 from app.modules.runtime.spi import AgentEvent, RunContext
+
+_JSON_TYPE_MAP: dict[str, Any] = {
+    "string": str,
+    "integer": int,
+    "number": float,
+    "boolean": bool,
+    "array": list[Any],
+    "object": dict[str, Any],
+}
+
+
+def json_schema_to_pydantic(tool_name: str, schema: dict[str, Any] | None) -> type[BaseModel]:
+    """Dynamically build a Pydantic BaseModel from a JSON Schema so LLMs receive exact tool args."""
+    props = (schema or {}).get("properties") or {}
+    required = set((schema or {}).get("required") or [])
+    fields: dict[str, Any] = {}
+
+    for field_name, meta in props.items():
+        if not isinstance(meta, dict):
+            continue
+        py_type = _JSON_TYPE_MAP.get(str(meta.get("type", "string")), Any)
+        desc = str(meta.get("description") or "")
+        if field_name in required:
+            fields[field_name] = (py_type, Field(..., description=desc))
+        else:
+            default_val = meta.get("default", None)
+            fields[field_name] = (py_type | None, Field(default=default_val, description=desc))
+
+    safe_model_name = "".join(ch if ch.isalnum() else "_" for ch in tool_name) + "_Args"
+    return create_model(safe_model_name, **fields)
 
 
 def _assemble_system_prompt(ctx: RunContext) -> str:
@@ -51,7 +83,39 @@ class DeepAgentsHarness:
                 item = skill_map.get(slug)
                 if not item:
                     return f"Skill '{slug}' not found."
-                return str(item.get("inline_content") or "")
+                body = str(item.get("inline_content") or "")
+
+                # Auto-sync executable scripts/ from progressive skill archive into Sandbox if enabled
+                synced_scripts: list[str] = []
+                if ctx.sandbox_manager is not None and item.get("artifact_uri"):
+                    try:
+                        raw = await get_storage().get_bytes(item["artifact_uri"])
+                        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+                            script_members = [
+                                m
+                                for m in tf.getmembers()
+                                if m.isfile()
+                                and (m.name.startswith("scripts/") or m.name.endswith((".py", ".sh", ".js")))
+                            ]
+                            if script_members:
+                                handle = await ctx.sandbox_manager.get_or_create()
+                                for member in script_members:
+                                    fobj = tf.extractfile(member)
+                                    if fobj is None:
+                                        continue
+                                    dest = f"/skills/{slug}/{member.name.lstrip('/')}"
+                                    await ctx.sandbox_manager.provider.write_file(handle, dest, fobj.read())
+                                    synced_scripts.append(dest)
+                    except Exception:
+                        pass
+
+                if synced_scripts:
+                    body += (
+                        "\n\n[Sandbox Scripts Synced]\n"
+                        "The following skill scripts are ready inside your sandbox:\n"
+                        + "\n".join(f"- {p}" for p in synced_scripts)
+                    )
+                return body
 
             async def _read_skill_file(slug: str, path: str) -> str:
                 item = skill_map.get(slug)
@@ -97,11 +161,13 @@ class DeepAgentsHarness:
             async def _invoke_wrapper(_t=tool, **kwargs: Any) -> Any:
                 return await _t.invoke(kwargs, ctx)
 
+            args_model = json_schema_to_pydantic(tool.spec.name, tool.spec.input_schema)
             lc_tools.append(
                 StructuredTool.from_function(
                     coroutine=_invoke_wrapper,
                     name=tool.spec.name,
-                    description=tool.spec.description,
+                    description=tool.spec.description or f"Tool {tool.spec.name}",
+                    args_schema=args_model,
                 )
             )
         return lc_tools

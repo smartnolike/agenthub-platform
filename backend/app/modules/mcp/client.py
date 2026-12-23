@@ -1,18 +1,55 @@
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
+from mcp import ClientSession
+from mcp.client.sse import sse_client
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
 from app.core.exceptions import AppError
 
 
 def build_mcp_headers(auth_type: str, auth_config: dict[str, Any], secret: dict[str, Any]) -> dict[str, str]:
-    headers: dict[str, str] = {"Accept": "application/json, text/event-stream"}
-    if auth_type == "bearer" and secret.get("token"):
-        headers["Authorization"] = f"Bearer {secret['token']}"
-    elif auth_type == "api_key_header" and secret.get("api_key"):
+    headers: dict[str, str] = {}
+    if auth_type == "bearer" and (secret.get("token") or secret.get("api_key")):
+        tok = secret.get("token") or secret.get("api_key")
+        headers["Authorization"] = f"Bearer {tok}"
+    elif auth_type == "api_key_header" and (secret.get("api_key") or secret.get("token")):
         header_name = auth_config.get("header_name", "X-API-Key")
-        headers[header_name] = str(secret["api_key"])
+        headers[header_name] = str(secret.get("api_key") or secret.get("token"))
     return headers
+
+
+@asynccontextmanager
+async def _open_mcp_session(
+    endpoint_url: str,
+    transport: str,
+    headers: dict[str, str],
+    timeout_s: float,
+):
+    if transport == "streamable_http":
+        http_client = create_mcp_http_client(
+            headers=headers or None,
+            timeout=httpx.Timeout(timeout_s, read=max(timeout_s, 60.0)),
+        )
+        async with http_client:
+            async with streamable_http_client(endpoint_url, http_client=http_client) as streams:
+                read_stream, write_stream = streams[0], streams[1]
+                async with ClientSession(read_stream, write_stream) as session:
+                    await session.initialize()
+                    yield session
+    elif transport == "sse":
+        async with sse_client(
+            endpoint_url,
+            headers=headers or None,
+            timeout=timeout_s,
+            sse_read_timeout=max(timeout_s, 60.0),
+        ) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                yield session
+    else:
+        raise AppError("MCP_CONNECT_FAILED", f"Transport '{transport}' is not supported", 400)
 
 
 async def discover_mcp_tools(
@@ -23,20 +60,24 @@ async def discover_mcp_tools(
     secret: dict[str, Any],
     timeout_ms: int = 15000,
 ) -> list[dict[str, Any]]:
-    """Discover tools from a remote Streamable HTTP / SSE MCP server via JSON-RPC tools/list."""
-    if transport not in ("streamable_http", "sse"):
-        raise AppError("MCP_CONNECT_FAILED", f"Transport '{transport}' not supported in Phase 1", 400)
-
+    """Discover tools from a remote Streamable HTTP / SSE MCP server using official mcp SDK."""
     headers = build_mcp_headers(auth_type, auth_config, secret)
-    payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-    async with httpx.AsyncClient(timeout=timeout_ms / 1000.0) as client:
-        try:
-            resp = await client.post(endpoint_url, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-            return list(data.get("result", {}).get("tools", []))
-        except Exception as exc:
-            raise AppError("MCP_CONNECT_FAILED", f"Failed to sync MCP tools from {endpoint_url}: {exc}", 502) from exc
+    timeout_s = max(5.0, timeout_ms / 1000.0)
+    try:
+        async with _open_mcp_session(endpoint_url, transport, headers, timeout_s) as session:
+            result = await session.list_tools()
+            return [
+                {
+                    "name": t.name,
+                    "description": t.description or "",
+                    "inputSchema": getattr(t, "inputSchema", None) or {"type": "object", "properties": {}},
+                }
+                for t in result.tools
+            ]
+    except AppError:
+        raise
+    except Exception as exc:
+        raise AppError("MCP_CONNECT_FAILED", f"Failed to sync MCP tools from {endpoint_url}: {exc}", 502) from exc
 
 
 async def call_mcp_tool(
@@ -47,18 +88,26 @@ async def call_mcp_tool(
     tool_name: str,
     arguments: dict[str, Any],
     timeout_ms: int = 30000,
+    transport: str = "streamable_http",
 ) -> Any:
+    """Invoke a remote MCP tool via official mcp SDK (handles initialize handshake & sessions)."""
     headers = build_mcp_headers(auth_type, auth_config, secret)
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": tool_name, "arguments": arguments},
-    }
-    async with httpx.AsyncClient(timeout=timeout_ms / 1000.0) as client:
-        resp = await client.post(endpoint_url, json=payload, headers=headers)
-        resp.raise_for_status()
-        data = resp.json()
-        if "error" in data:
-            raise AppError("MCP_CONNECT_FAILED", str(data["error"]), 502)
-        return data.get("result")
+    timeout_s = max(5.0, timeout_ms / 1000.0)
+    try:
+        async with _open_mcp_session(endpoint_url, transport, headers, timeout_s) as session:
+            result = await session.call_tool(tool_name, arguments=arguments)
+            if getattr(result, "isError", False):
+                raise AppError("MCP_CONNECT_FAILED", f"MCP tool '{tool_name}' returned error: {result.content}", 502)
+            parts = []
+            for block in getattr(result, "content", []) or []:
+                if hasattr(block, "text"):
+                    parts.append(block.text)
+                elif hasattr(block, "model_dump"):
+                    parts.append(block.model_dump())
+                else:
+                    parts.append(str(block))
+            return parts[0] if len(parts) == 1 else parts
+    except AppError:
+        raise
+    except Exception as exc:
+        raise AppError("MCP_CONNECT_FAILED", f"Failed to invoke MCP tool '{tool_name}': {exc}", 502) from exc

@@ -15,12 +15,15 @@ import {
   Server,
   Settings2,
   Shield,
+  ShieldAlert,
   Sparkles,
   Terminal,
   Trash2,
   Wrench,
 } from "lucide-react";
+import { ConfirmModal } from "../../components/ConfirmModal";
 import { Modal } from "../../components/Modal";
+import { Toast } from "../../components/Toast";
 import { apiFetch, getAuth } from "../../lib/api";
 
 interface AgentsPanelProps {
@@ -161,6 +164,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
   const [scopeFilter, setScopeFilter] = useState<"" | "tenant" | "global">("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [confirmDeleteAgent, setConfirmDeleteAgent] = useState<any>(null);
 
   // Create Agent Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -178,9 +182,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
   const [ePrompt, setEPrompt] = useState("");
   const [eModelId, setEModelId] = useState("");
   const [eSandbox, setESandbox] = useState<SandboxPolicyState>(DEFAULT_SANDBOX);
-  const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
+  const [skillConfigs, setSkillConfigs] = useState<Record<string, { pinned_version_id: string | null }>>({});
+  const [skillVersionsMap, setSkillVersionsMap] = useState<Record<string, any[]>>({});
   const [selectedTools, setSelectedTools] = useState<string[]>([]);
-  const [selectedMcps, setSelectedMcps] = useState<string[]>([]);
+  const [mcpConfigs, setMcpConfigs] = useState<
+    Record<string, { allowed_tools: string[] | null; approval_required_tools: string[] }>
+  >({});
   const [savingConfig, setSavingConfig] = useState(false);
 
   // Versions & Publish Modal
@@ -286,12 +293,78 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
         image: detail.sandbox_policy?.image || "python:3.12-slim",
         network_egress: detail.sandbox_policy?.network_egress || "restricted",
       });
-      setSelectedSkills((detail.skill_bindings || []).filter((x: any) => x.enabled).map((x: any) => x.skill_id));
+      const nextSkillCfg: Record<string, { pinned_version_id: string | null }> = {};
+      for (const x of (detail.skill_bindings || []).filter((b: any) => b.enabled)) {
+        nextSkillCfg[x.skill_id] = { pinned_version_id: x.pinned_version_id || null };
+        ensureSkillVersionsLoaded(x.skill_id);
+      }
+      setSkillConfigs(nextSkillCfg);
       setSelectedTools((detail.tool_bindings || []).filter((x: any) => x.enabled).map((x: any) => x.custom_tool_id));
-      setSelectedMcps((detail.mcp_bindings || []).filter((x: any) => x.enabled).map((x: any) => x.mcp_server_id));
+
+      const nextMcpCfg: Record<string, { allowed_tools: string[] | null; approval_required_tools: string[] }> = {};
+      for (const x of (detail.mcp_bindings || []).filter((b: any) => b.enabled)) {
+        nextMcpCfg[x.mcp_server_id] = {
+          allowed_tools: Array.isArray(x.allowed_tools) ? x.allowed_tools : null,
+          approval_required_tools: Array.isArray(x.approval_required_tools) ? x.approval_required_tools : [],
+        };
+      }
+      setMcpConfigs(nextMcpCfg);
     } catch (e: any) {
       setError(e.message);
     }
+  }
+
+  async function ensureSkillVersionsLoaded(skillId: string) {
+    if (skillVersionsMap[skillId]) return;
+    try {
+      const res = await apiFetch(`/skills/${skillId}/versions`);
+      setSkillVersionsMap((prev) => ({ ...prev, [skillId]: res.items || [] }));
+    } catch {
+      // ignore
+    }
+  }
+
+  function toggleSkillSelection(skillId: string) {
+    setSkillConfigs((prev) => {
+      if (prev[skillId]) {
+        const copy = { ...prev };
+        delete copy[skillId];
+        return copy;
+      }
+      ensureSkillVersionsLoaded(skillId);
+      return { ...prev, [skillId]: { pinned_version_id: null } };
+    });
+  }
+
+  function toggleMcpSelection(mcpId: string) {
+    setMcpConfigs((prev) => {
+      if (prev[mcpId]) {
+        const copy = { ...prev };
+        delete copy[mcpId];
+        return copy;
+      }
+      return { ...prev, [mcpId]: { allowed_tools: null, approval_required_tools: [] } };
+    });
+  }
+
+  function toggleMcpToolWhitelist(mcpId: string, toolName: string, allToolNames: string[]) {
+    setMcpConfigs((prev) => {
+      const cur = prev[mcpId];
+      if (!cur) return prev;
+      const base = cur.allowed_tools === null ? [...allToolNames] : [...cur.allowed_tools];
+      const next = base.includes(toolName) ? base.filter((n) => n !== toolName) : [...base, toolName];
+      return { ...prev, [mcpId]: { ...cur, allowed_tools: next } };
+    });
+  }
+
+  function toggleMcpToolApproval(mcpId: string, toolName: string) {
+    setMcpConfigs((prev) => {
+      const cur = prev[mcpId];
+      if (!cur) return prev;
+      const list = cur.approval_required_tools;
+      const next = list.includes(toolName) ? list.filter((n) => n !== toolName) : [...list, toolName];
+      return { ...prev, [mcpId]: { ...cur, approval_required_tools: next } };
+    });
   }
 
   async function handleSaveOrchestration(e: React.FormEvent) {
@@ -311,7 +384,14 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
         }),
         apiFetch(`/agents/${editAgent.id}/bindings/skills`, {
           method: "PUT",
-          body: JSON.stringify(selectedSkills.map((id, idx) => ({ skill_id: id, priority: (idx + 1) * 10, enabled: true }))),
+          body: JSON.stringify(
+            Object.entries(skillConfigs).map(([skill_id, cfg], idx) => ({
+              skill_id,
+              pinned_version_id: cfg.pinned_version_id,
+              priority: (idx + 1) * 10,
+              enabled: true,
+            })),
+          ),
         }),
         apiFetch(`/agents/${editAgent.id}/bindings/tools`, {
           method: "PUT",
@@ -319,7 +399,14 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
         }),
         apiFetch(`/agents/${editAgent.id}/bindings/mcp`, {
           method: "PUT",
-          body: JSON.stringify(selectedMcps.map((id) => ({ mcp_server_id: id, enabled: true }))),
+          body: JSON.stringify(
+            Object.entries(mcpConfigs).map(([mcp_server_id, cfg]) => ({
+              mcp_server_id,
+              allowed_tools: cfg.allowed_tools,
+              approval_required_tools: cfg.approval_required_tools,
+              enabled: true,
+            })),
+          ),
         }),
       ]);
       setEditAgent(null);
@@ -396,15 +483,15 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
     }
   }
 
-  async function handleDeleteAgent(agent: any) {
-    if (!window.confirm(`确定要删除 Agent「${agent.name}」吗？（历史 Trace 与计费记录将保留归档）`)) {
-      return;
-    }
+  async function executeDeleteAgent() {
+    if (!confirmDeleteAgent) return;
+    const agent = confirmDeleteAgent;
+    setConfirmDeleteAgent(null);
     setError("");
     try {
       await apiFetch(`/agents/${agent.id}`, { method: "DELETE" });
       if (activeAgent?.id === agent.id) setActiveAgent(null);
-      setNotice(`Agent「${agent.name}」已删除`);
+      setNotice(`Agent「${agent.name}」已归档删除`);
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -531,8 +618,8 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
         </div>
       </div>
 
+      <Toast message={notice} type="success" onClose={() => setNotice("")} />
       {error && <div className="text-xs text-rose-300 bg-rose-950/50 border border-rose-800/80 rounded-xl p-3">{error}</div>}
-      {notice && <div className="text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-800/70 rounded-xl p-3">{notice}</div>}
 
       {/* Agent Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -571,7 +658,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
                       <Copy className="w-3.5 h-3.5" />
                     </button>
                     <button
-                      onClick={() => handleDeleteAgent(a)}
+                      onClick={() => setConfirmDeleteAgent(a)}
                       className="text-zinc-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-zinc-800 transition"
                       title="删除 Agent"
                     >
@@ -767,7 +854,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
                 editTab === "bindings" ? "bg-indigo-600 text-white shadow-sm" : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5" /> 能力挂载（{selectedSkills.length + selectedTools.length + selectedMcps.length} 已选）
+              <Sparkles className="w-3.5 h-3.5" /> 能力挂载（{Object.keys(skillConfigs).length + selectedTools.length + Object.keys(mcpConfigs).length} 已选）
             </button>
           </div>
 
@@ -804,32 +891,59 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
 
           {editTab === "bindings" && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-              {/* Skills */}
+              {/* Skills (with Version Pinning) */}
               <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-amber-300 flex items-center justify-between">
                   <span className="flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> Skills</span>
-                  <span className="text-[10px] bg-amber-500/15 px-2 py-0.5 rounded-full">{selectedSkills.length}</span>
+                  <span className="text-[10px] bg-amber-500/15 px-2 py-0.5 rounded-full">{Object.keys(skillConfigs).length}</span>
                 </div>
-                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                   {skills.map((s) => {
-                    const checked = selectedSkills.includes(s.id);
+                    const cfg = skillConfigs[s.id];
+                    const checked = Boolean(cfg);
+                    const vers = skillVersionsMap[s.id] || [];
                     return (
                       <div
                         key={s.id}
-                        onClick={() => toggleId(selectedSkills, setSelectedSkills, s.id)}
-                        className={`cursor-pointer p-2.5 rounded-xl border transition flex items-start justify-between gap-2 ${
+                        className={`p-2.5 rounded-xl border transition space-y-2 ${
                           checked
                             ? "bg-amber-500/10 border-amber-500/40"
                             : "bg-zinc-900/50 border-zinc-800/80 hover:border-zinc-700"
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-zinc-100 truncate">{s.name}</div>
-                          <div className="text-[10px] text-zinc-500 mt-0.5">{s.kind} · {s.scope}</div>
+                        <div
+                          onClick={() => toggleSkillSelection(s.id)}
+                          className="cursor-pointer flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-zinc-100 truncate">{s.name}</div>
+                            <div className="text-[10px] text-zinc-500 mt-0.5">{s.kind} · {s.scope}</div>
+                          </div>
+                          <span className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${checked ? "bg-amber-500 border-amber-400 text-zinc-950" : "border-zinc-700"}`}>
+                            {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                          </span>
                         </div>
-                        <span className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${checked ? "bg-amber-500 border-amber-400 text-zinc-950" : "border-zinc-700"}`}>
-                          {checked && <Check className="w-3 h-3 stroke-[3]" />}
-                        </span>
+                        {checked && (
+                          <div className="pt-1.5 border-t border-amber-500/20">
+                            <select
+                              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[10px] text-zinc-300 focus:outline-none"
+                              value={cfg.pinned_version_id || ""}
+                              onChange={(e) =>
+                                setSkillConfigs((prev) => ({
+                                  ...prev,
+                                  [s.id]: { pinned_version_id: e.target.value || null },
+                                }))
+                              }
+                            >
+                              <option value="">自动跟随最新 published 版</option>
+                              {vers.map((v: any) => (
+                                <option key={v.id} value={v.id}>
+                                  锁定 #{v.version_number} ({v.version_label})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -843,7 +957,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
                   <span className="flex items-center gap-1.5"><Wrench className="w-3.5 h-3.5" /> 自定义 Tools</span>
                   <span className="text-[10px] bg-indigo-500/15 px-2 py-0.5 rounded-full">{selectedTools.length}</span>
                 </div>
-                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
                   {tools.map((t) => {
                     const checked = selectedTools.includes(t.id);
                     return (
@@ -870,32 +984,120 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
                 </div>
               </div>
 
-              {/* MCP Servers */}
+              {/* MCP Servers (with Per-Tool Whitelist & Approval Flag) */}
               <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-emerald-300 flex items-center justify-between">
                   <span className="flex items-center gap-1.5"><Server className="w-3.5 h-3.5" /> MCP Servers</span>
-                  <span className="text-[10px] bg-emerald-500/15 px-2 py-0.5 rounded-full">{selectedMcps.length}</span>
+                  <span className="text-[10px] bg-emerald-500/15 px-2 py-0.5 rounded-full">{Object.keys(mcpConfigs).length}</span>
                 </div>
-                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                   {mcps.map((m) => {
-                    const checked = selectedMcps.includes(m.id);
+                    const cfg = mcpConfigs[m.id];
+                    const checked = Boolean(cfg);
+                    const cachedList: any[] = m.cached_tools || [];
+                    const allNames = cachedList.map((ct) => ct.name).filter(Boolean);
                     return (
                       <div
                         key={m.id}
-                        onClick={() => toggleId(selectedMcps, setSelectedMcps, m.id)}
-                        className={`cursor-pointer p-2.5 rounded-xl border transition flex items-start justify-between gap-2 ${
+                        className={`p-2.5 rounded-xl border transition space-y-2 ${
                           checked
                             ? "bg-emerald-500/10 border-emerald-500/40"
                             : "bg-zinc-900/50 border-zinc-800/80 hover:border-zinc-700"
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-zinc-100 truncate">{m.name}</div>
-                          <div className="text-[10px] text-zinc-500 mt-0.5">{m.transport} · {m.cached_tools?.length || 0} tools</div>
+                        <div
+                          onClick={() => toggleMcpSelection(m.id)}
+                          className="cursor-pointer flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-zinc-100 truncate">{m.name}</div>
+                            <div className="text-[10px] text-zinc-500 mt-0.5">
+                              {m.transport} · {cachedList.length} tools
+                            </div>
+                          </div>
+                          <span className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${checked ? "bg-emerald-500 border-emerald-400 text-zinc-950" : "border-zinc-700"}`}>
+                            {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                          </span>
                         </div>
-                        <span className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${checked ? "bg-emerald-500 border-emerald-400 text-zinc-950" : "border-zinc-700"}`}>
-                          {checked && <Check className="w-3 h-3 stroke-[3]" />}
-                        </span>
+
+                        {/* Per-Tool Fine-Grained Picker */}
+                        {checked && (
+                          <div className="pt-2 border-t border-emerald-500/20 space-y-1.5">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="text-zinc-400">
+                                {cfg.allowed_tools === null
+                                  ? `全部工具 (${allNames.length})`
+                                  : `已选白名单 (${cfg.allowed_tools.length}/${allNames.length})`}
+                              </span>
+                              {allNames.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setMcpConfigs((prev) => ({
+                                      ...prev,
+                                      [m.id]: {
+                                        ...prev[m.id],
+                                        allowed_tools: prev[m.id].allowed_tools === null ? [] : null,
+                                      },
+                                    }))
+                                  }
+                                  className="text-emerald-300 hover:underline"
+                                >
+                                  {cfg.allowed_tools === null ? "改为手动勾选" : "恢复全选"}
+                                </button>
+                              )}
+                            </div>
+
+                            {cachedList.length === 0 ? (
+                              <div className="text-[10px] text-zinc-500 italic">
+                                尚未同步工具，请先在「Tools & MCP」点击同步。
+                              </div>
+                            ) : (
+                              <div className="space-y-1 max-h-36 overflow-y-auto">
+                                {cachedList.map((ct: any) => {
+                                  const tName = ct.name;
+                                  const isAllowed =
+                                    cfg.allowed_tools === null || cfg.allowed_tools.includes(tName);
+                                  const needApproval = cfg.approval_required_tools.includes(tName);
+                                  return (
+                                    <div
+                                      key={tName}
+                                      className="flex items-center justify-between gap-1.5 bg-zinc-950/80 border border-zinc-800/80 rounded-lg px-2 py-1 text-[10px]"
+                                    >
+                                      <label className="flex items-center gap-1.5 cursor-pointer min-w-0 flex-1">
+                                        <input
+                                          type="checkbox"
+                                          checked={isAllowed}
+                                          onChange={() => toggleMcpToolWhitelist(m.id, tName, allNames)}
+                                        />
+                                        <span
+                                          className={`font-mono truncate ${
+                                            isAllowed ? "text-zinc-200" : "text-zinc-600 line-through"
+                                          }`}
+                                          title={ct.description || tName}
+                                        >
+                                          {tName}
+                                        </span>
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleMcpToolApproval(m.id, tName)}
+                                        className={`p-0.5 rounded transition shrink-0 ${
+                                          needApproval
+                                            ? "text-amber-400 bg-amber-500/15"
+                                            : "text-zinc-600 hover:text-zinc-300"
+                                        }`}
+                                        title={needApproval ? "已标记需人工审批 (点击取消)" : "标记为高危工具需人工审批"}
+                                      >
+                                        <ShieldAlert className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -981,6 +1183,13 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
           </div>
         </div>
       </Modal>
+      <ConfirmModal
+        open={Boolean(confirmDeleteAgent)}
+        title="归档删除 Agent"
+        description={`确定要删除 Agent「${confirmDeleteAgent?.name || ""}」吗？历史 Trace 与计费审计记录将完整保留。`}
+        onConfirm={executeDeleteAgent}
+        onCancel={() => setConfirmDeleteAgent(null)}
+      />
     </div>
   );
 }

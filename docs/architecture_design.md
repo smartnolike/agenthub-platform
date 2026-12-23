@@ -105,8 +105,8 @@ flowchart TD
 * **敏感凭据安全（Credential Vault）**：
   * 模型 Provider API Key、MCP Bearer Token/OAuth Secret、GitHub Private Token 均使用 **信封加密（Envelope Encryption：AES-256-GCM + Master Key）** 存储，API 响应永远脱敏，仅在执行面内存按需解密。
 * **配额与计费双层机制**：
-  1. **事前硬防线（Redis 实时控制）**：
-     * 限流：按租户 / 用户 / Agent 维度限制 RPM（每分钟请求数）与并发 Run 数。
+  1. **事前硬防线（Redis 实时控制 + 沙箱配额）**：
+     * 限流与并发：按租户限制 RPM、并发 Run 数（Redis 槽位计数 + 防死锁 TTL）以及最大同时存活 Sandbox 数。
      * 预算熔断：维护租户当月已用费用缓存（`quota:spend:{tenant_id}:{yyyy-mm}`），当 `已用费用 >= 硬上限` 时直接拒绝新 Run；达到 80% 软上限时触发告警事件。
   2. **事后精确核算（PostgreSQL 账单流水）**：
      * 每次 `llm.generation` Span 结束时，根据 `ModelPricing`（输入/输出/缓存 Token 单价）计算精确成本，异步写入 `usage_ledger`（不可变账单流水表），并原子更新租户累计消费。
@@ -154,9 +154,9 @@ flowchart TD
 | **MCP 工具** | `mcp` | Global / Tenant | 远程 MCP Server | 标准化外部生态工具接入 |
 
 * **MCP 管理（一期聚焦远程协议）**：
-  * 一期专注 **`Streamable HTTP` 与 `SSE`**，天然规避本地子进程隔离风险；架构上预留 `stdio_sandbox` 传输类型枚举。
+  * 基于官方 `mcp` Python SDK（`streamable_http_client` / `sse_client` + `ClientSession` 完整 `initialize` 握手与会话管理），天然规避本地子进程隔离风险；架构上预留 `stdio_sandbox` 传输类型枚举。
   * **`MCPServer`**：包含 `scope (global/tenant)`、`transport`、`endpoint_url`、认证模式（`none` / `bearer` / `api_key_header` / `oauth2_client_credentials`）、超时与重试策略。
-  * **工具发现与缓存（Tool Discovery）**：注册或刷新时主动拉取 `tools/list` Schema 并缓存，供前端勾选。
+  * **工具发现与精细授权**：注册或刷新时主动拉取 `tools/list` Schema 并缓存；Agent 编排 UI 支持展开 MCP 下每个 Tool 单独勾选白名单（`allowed_tools`）与高危审批标记（`approval_required_tools`），同时运行期将所有 Tool 的 JSON Schema 动态转换为 Pydantic `args_schema` 精确透传给 LLM。
 * **按 Agent 细粒度授权**：
   * Agent 可自由组合挂载任意来源的 Tool（Built-in + 自定义 HTTP/代码 Tool + MCP Tool），支持 **Tool 级白名单** 以及高危工具 **`require_approval=true`** 标记（对接二期 HITL 审批）。
   * 运行时在单次 Agent Run 生命周期内按需建立/复用 MCP Client Session，注入当前租户加密凭据与 Trace Header，结束后可靠释放。
@@ -204,7 +204,7 @@ class AgentHarness(Protocol):
 * **首个实现 `DeepAgentsHarness`**：
   * 底层调用 LangChain `deepagents`（`create_deep_agent`），通过全局 `AsyncConnectionPool` 挂载 **`AsyncPostgresSaver` Checkpointer**（独立隔离在 PostgreSQL `langgraph_cp` Schema，避免与 Alembic 业务迁移冲突；本地单测自动降级 `MemorySaver`）。
   * 使用复合键 `thread_id = "{tenant_id}:{thread_id}"` + `checkpoint_ns = agent_id` 保证多租户多轮对话记忆与状态强隔离；`resume_run` 基于 `langgraph.types.Command(resume=...)` 支持 HITL 断点续跑。
-  * 支持对话级动态覆盖 `model_override` 与 `reasoning_effort`（`off | low | medium | high`），将 `ModelGateway` 解析出的模型、MCP Tools、渐进式 Skill 读取工具以及懒加载 Sandbox 执行工具统一挂载给 `deepagents`，并通过 `astream_events` 映射为标准 `AgentEvent`。
+  * 支持对话级动态覆盖 `model_override` 与 `reasoning_effort`（`off | low | medium | high`，跨 OpenAI / Anthropic / Gemini / Vertex AI 自动映射推理预算，并开启 `stream_usage=True` 精确核算流式 Token 与费用）；渐进式 Skill 加载时自动将 `scripts/` 同步到已启用的沙箱 `/skills/<slug>/` 目录；所有事件通过 `astream_events` 映射为标准 `AgentEvent`。
 
 #### B. `SandboxProvider` 可插拔沙箱抽象
 
@@ -219,9 +219,9 @@ class SandboxProvider(Protocol):
     async def destroy_session(self, handle: SandboxHandle) -> None: ...
 ```
 
-* **内置双实现（本地开发 + GKE 生产）**：
-  1. **`DockerSandboxProvider`（本地开发）**：基于本地 Docker Engine 启动受限容器（非 root、`--cap-drop=ALL`、CPU/内存/PID 限额、只读根文件系统 + 可写 `/workspace`），按 `thread_id` 复用并按空闲 TTL 自动回收。
-  2. **`GKEAgentSandboxProvider`（GKE 生产主力）**：直接对接 Google 开源的 **GKE Agent Sandbox**（`kubernetes-sigs/agent-sandbox`），通过 K8s `SandboxClaim` 从 **`WarmPool`** 亚秒级领取 gVisor 内核级隔离 Pod，会话结束立即回收；并遵循**零宿主机凭据注入**红线。
+* **内置双实现（本地开发 + GKE 生产）与 TTL 自动回收**：
+  1. **`DockerSandboxProvider`（本地开发）**：基于本地 Docker Engine 启动受限容器（非 root、`--cap-drop=ALL`、CPU/内存/PID 限额、只读根文件系统 + 可写 `/workspace`），按 `thread_id` 复用并由后台 **`SandboxSweeper`** 每 60 秒自动回收超时空闲容器。
+  2. **`GKEAgentSandboxProvider`（GKE 生产主力）**：直接对接 Google 开源的 **GKE Agent Sandbox**（`kubernetes-sigs/agent-sandbox`），通过 K8s `SandboxClaim` 从 **`WarmPool`** 亚秒级领取 gVisor 内核级隔离 Pod，由 **`SandboxSweeper`** 自动释放过期 `SandboxClaim`；并遵循**零宿主机凭据注入**红线。
 
 ---
 
@@ -344,7 +344,8 @@ agenthub-platform/
 │   ├── src/
 │   │   ├── app/                        # 路由与全局 Layout (租户切换器、侧边栏)
 │   │   ├── features/
-│   │   │   ├── chat/                   # 沉浸式对话工作台 (多会话历史 / 模型与思考级别切换 / 可折叠步骤 / 一键跳 Trace)
+│   │   │   ├── dashboard/              # 租户监控大盘 (KPI / 每日趋势柱图 / Top Agents / 模型分布 / 沙箱状态 / 实时 Trace 动态)
+│   │   │   ├── chat/                   # 沉浸式对话工作台 (Markdown/GFM/代码复制 / 停止生成 / 模型与思考级别切换 / 一键跳 Trace)
 │   │   │   ├── agents/                 # Agent Hub、双 Tab 编排绑定、独立沙箱策略开关、模板 Fork、版本发布/回滚与软归档
 │   │   │   ├── skills/                 # Skill 市场 (纯指令 / 压缩包上传 / GitHub 导入与同步 / 文件预览 / 版本回滚)
 │   │   │   ├── tools/                  # 自定义 Tools (含在线试运行) 与 MCP 管理 (Streamable HTTP/SSE 同步)

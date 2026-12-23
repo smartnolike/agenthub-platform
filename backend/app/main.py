@@ -22,6 +22,7 @@ from app.modules.runtime.checkpointer import close_checkpointer, init_checkpoint
 from app.modules.runtime.deepagents_harness import DeepAgentsHarness
 from app.modules.runtime.router import router as runtime_router
 from app.modules.runtime.spi import harness_registry
+from app.modules.sandbox.manager import sandbox_sweeper
 from app.modules.skills.router import router as skills_router
 from app.modules.tools.router import router as tools_router
 
@@ -65,8 +66,10 @@ async def lifespan(app: FastAPI):
         await _bootstrap_initial_data()
 
     await init_checkpointer()
+    sandbox_sweeper.start()
 
     yield
+    await sandbox_sweeper.stop()
     await close_checkpointer()
     await trace_collector.stop()
 

@@ -5,6 +5,7 @@ import {
   Box,
   Cpu,
   CreditCard,
+  LayoutDashboard,
   LogOut,
   MessageSquare,
   Shield,
@@ -14,6 +15,7 @@ import {
 import { AgentsPanel } from "./features/agents/AgentsPanel";
 import { BillingPanel } from "./features/billing/BillingPanel";
 import { ChatPanel } from "./features/chat/ChatPanel";
+import { DashboardPanel } from "./features/dashboard/DashboardPanel";
 import { IamPanel } from "./features/iam/IamPanel";
 import { ModelsPanel } from "./features/models/ModelsPanel";
 import { SkillsPanel } from "./features/skills/SkillsPanel";
@@ -21,13 +23,13 @@ import { ToolsMcpPanel } from "./features/tools/ToolsMcpPanel";
 import { TracesPanel } from "./features/traces/TracesPanel";
 import { apiFetch, clearAuth, getAuth, setAuth } from "./lib/api";
 
-type Tab = "chat" | "agents" | "skills" | "tools" | "models" | "traces" | "billing" | "iam";
+type Tab = "dashboard" | "chat" | "agents" | "skills" | "tools" | "models" | "traces" | "billing" | "iam";
 
 export default function App() {
   const [token, setToken] = useState(getAuth().token);
   const [tenantId, setTenantId] = useState(getAuth().tenantId);
   const [me, setMe] = useState<any>(null);
-  const [tab, setTab] = useState<Tab>("chat");
+  const [tab, setTab] = useState<Tab>("dashboard");
   const [inspectTraceId, setInspectTraceId] = useState<string | null>(null);
 
   const [email, setEmail] = useState("admin@agenthub.local");
@@ -124,7 +126,10 @@ export default function App() {
   const navGroups: { title: string; items: { id: Tab; label: string; icon: React.ReactNode }[] }[] = [
     {
       title: "工作区",
-      items: [{ id: "chat", label: "对话工作台", icon: <MessageSquare className="w-4 h-4" /> }],
+      items: [
+        { id: "dashboard", label: "监控大盘", icon: <LayoutDashboard className="w-4 h-4" /> },
+        { id: "chat", label: "对话工作台", icon: <MessageSquare className="w-4 h-4" /> },
+      ],
     },
     {
       title: "编排与资产",
@@ -232,6 +237,16 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 p-6 overflow-auto bg-[radial-gradient(ellipse_at_top_right,_rgba(99,102,241,0.06),_transparent_50%)]">
+        {tab === "dashboard" && (
+          <DashboardPanel
+            tenantId={tenantId}
+            onInspectTrace={(traceId) => {
+              setInspectTraceId(traceId);
+              setTab("traces");
+            }}
+            onNavigate={(nextTab) => setTab(nextTab)}
+          />
+        )}
         {tab === "chat" && (
           <ChatPanel
             tenantId={tenantId}

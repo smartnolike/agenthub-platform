@@ -63,6 +63,38 @@ async def check_and_enforce_quota(db: AsyncSession, tenant_id: uuid.UUID) -> Non
             )
 
 
+async def acquire_concurrent_run_slot(db: AsyncSession, tenant_id: uuid.UUID) -> bool:
+    """Acquire a tenant concurrent-run slot in Redis; raises 429 if limit exceeded."""
+    quota = await db.get(TenantQuota, tenant_id)
+    max_runs = quota.max_concurrent_runs if quota else 10
+    redis = await get_redis()
+    key = f"quota:concurrent_runs:{tenant_id}"
+    cur = await redis.incr(key)
+    await redis.expire(key, 600)  # Safety TTL against crashed workers
+    if cur > max_runs:
+        await release_concurrent_run_slot(tenant_id)
+        raise AppError(
+            "RATE_LIMITED",
+            f"Max concurrent runs ({max_runs}) reached for tenant",
+            429,
+            {"max_concurrent_runs": max_runs},
+        )
+    return True
+
+
+async def release_concurrent_run_slot(tenant_id: uuid.UUID) -> None:
+    redis = await get_redis()
+    key = f"quota:concurrent_runs:{tenant_id}"
+    try:
+        cur = int(await redis.get(key) or 0)
+        if cur > 1:
+            await redis.set(key, str(cur - 1), ex=600)
+        else:
+            await redis.delete(key)
+    except Exception:
+        pass
+
+
 async def record_usage_and_cost(
     db: AsyncSession,
     *,

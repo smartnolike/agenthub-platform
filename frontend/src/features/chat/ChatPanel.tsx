@@ -1,20 +1,101 @@
 import React, { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   Activity,
   Bot,
   Brain,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Cpu,
   MessageSquare,
   Plus,
   Send,
   Sparkles,
+  Square,
   Trash2,
   User,
   Wrench,
 } from "lucide-react";
 import { apiFetch, getAuth } from "../../lib/api";
+
+function MarkdownMessage({ content }: { content: string }) {
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+  return (
+    <div className="prose-agent space-y-2.5 text-sm leading-relaxed text-zinc-100">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          h1: ({ children }) => <h1 className="text-base font-bold text-white mt-3 mb-1">{children}</h1>,
+          h2: ({ children }) => <h2 className="text-[15px] font-semibold text-white mt-3 mb-1">{children}</h2>,
+          h3: ({ children }) => <h3 className="text-sm font-semibold text-zinc-100 mt-2 mb-1">{children}</h3>,
+          p: ({ children }) => <p className="leading-relaxed">{children}</p>,
+          ul: ({ children }) => <ul className="list-disc pl-5 space-y-1 text-zinc-200">{children}</ul>,
+          ol: ({ children }) => <ol className="list-decimal pl-5 space-y-1 text-zinc-200">{children}</ol>,
+          blockquote: ({ children }) => (
+            <blockquote className="border-l-2 border-indigo-500/60 pl-3 py-0.5 text-zinc-400 italic">
+              {children}
+            </blockquote>
+          ),
+          a: ({ href, children }) => (
+            <a href={href} target="_blank" rel="noreferrer" className="text-indigo-400 hover:underline">
+              {children}
+            </a>
+          ),
+          table: ({ children }) => (
+            <div className="overflow-x-auto my-2 rounded-xl border border-zinc-800">
+              <table className="w-full text-left text-xs border-collapse">{children}</table>
+            </div>
+          ),
+          thead: ({ children }) => <thead className="bg-zinc-950 text-zinc-300 border-b border-zinc-800">{children}</thead>,
+          th: ({ children }) => <th className="px-3 py-2 font-semibold">{children}</th>,
+          td: ({ children }) => <td className="px-3 py-2 border-t border-zinc-800/60 text-zinc-300">{children}</td>,
+          code: ({ className, children, ...props }) => {
+            const match = /language-(\w+)/.exec(className || "");
+            const raw = String(children).replace(/\n$/, "");
+            const isBlock = Boolean(match) || raw.includes("\n");
+            if (!isBlock) {
+              return (
+                <code className="bg-zinc-950 border border-zinc-800 text-indigo-300 px-1.5 py-0.5 rounded text-xs font-mono" {...props}>
+                  {children}
+                </code>
+              );
+            }
+            const lang = match?.[1] || "code";
+            const isCopied = copiedCode === raw;
+            return (
+              <div className="my-2 rounded-xl overflow-hidden border border-zinc-800 bg-zinc-950">
+                <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-900/90 border-b border-zinc-800 text-[10px] text-zinc-400">
+                  <span className="font-mono uppercase">{lang}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(raw);
+                      setCopiedCode(raw);
+                      setTimeout(() => setCopiedCode(null), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 hover:text-white transition"
+                  >
+                    {isCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    {isCopied ? "已复制" : "复制"}
+                  </button>
+                </div>
+                <pre className="p-3 overflow-x-auto text-xs font-mono text-zinc-200 leading-relaxed">
+                  <code>{raw}</code>
+                </pre>
+              </div>
+            );
+          },
+        }}
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+}
 
 interface ChatMessage {
   id: string;
@@ -48,6 +129,7 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
   const [error, setError] = useState("");
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   async function loadSidebar() {
     if (!tenantId) return;
@@ -113,6 +195,13 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
     setError("");
   }
 
+  function handleStop() {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+  }
+
   async function handleSend() {
     const text = input.trim();
     if (!text || !selectedAgentId || sending) return;
@@ -130,10 +219,13 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
 
     const { token, tenantId: tid } = getAuth();
     let newThreadId = activeThreadId;
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
       const resp = await fetch(`/api/v1/agents/${selectedAgentId}/runs/stream`, {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
@@ -230,11 +322,22 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
       }
       await loadSidebar();
     } catch (e: any) {
-      setError(e.message);
-      setMessages((prev) =>
-        prev.map((m) => (m.id === asstMsgId ? { ...m, content: `请求失败: ${e.message}`, streaming: false } : m)),
-      );
+      if (e?.name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === asstMsgId
+              ? { ...m, content: m.content ? `${m.content}\n\n*(已手动停止生成)*` : "*(已手动停止生成)*", streaming: false }
+              : m,
+          ),
+        );
+      } else {
+        setError(e.message);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === asstMsgId ? { ...m, content: `请求失败: ${e.message}`, streaming: false } : m)),
+        );
+      }
     } finally {
+      abortRef.current = null;
       setSending(false);
     }
   }
@@ -393,13 +496,19 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
                     )}
 
                     <div
-                      className={`rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                      className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                         isUser
-                          ? "bg-indigo-600 text-white rounded-tr-sm shadow-md shadow-indigo-600/20"
+                          ? "bg-indigo-600 text-white rounded-tr-sm shadow-md shadow-indigo-600/20 whitespace-pre-wrap"
                           : "bg-zinc-900/90 border border-zinc-800 text-zinc-100 rounded-tl-sm"
                       }`}
                     >
-                      {msg.content || (msg.streaming ? "思考中..." : "")}
+                      {isUser ? (
+                        msg.content
+                      ) : msg.content ? (
+                        <MarkdownMessage content={msg.content} />
+                      ) : msg.streaming ? (
+                        <span className="text-zinc-400">思考中...</span>
+                      ) : null}
                       {msg.streaming && <span className="inline-block w-1.5 h-4 ml-1 bg-indigo-400 animate-pulse align-middle" />}
                     </div>
 
@@ -495,13 +604,23 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
                 </div>
               </div>
 
-              <button
-                disabled={sending || !input.trim() || !selectedAgentId}
-                onClick={handleSend}
-                className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
-              >
-                <Send className="w-3.5 h-3.5" /> {sending ? "生成中..." : "发送"}
-              </button>
+              {sending ? (
+                <button
+                  type="button"
+                  onClick={handleStop}
+                  className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
+                >
+                  <Square className="w-3 h-3 fill-current" /> 停止生成
+                </button>
+              ) : (
+                <button
+                  disabled={!input.trim() || !selectedAgentId}
+                  onClick={handleSend}
+                  className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
+                >
+                  <Send className="w-3.5 h-3.5" /> 发送
+                </button>
+              )}
             </div>
           </div>
         </div>

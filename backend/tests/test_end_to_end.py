@@ -219,3 +219,27 @@ async def test_full_platform_vertical_slice(tmp_path, monkeypatch):
             summary = await client.get("/api/v1/billing/summary", headers=headers)
             assert summary.status_code == 200
             assert summary.json()["total_requests"] >= 1
+
+            dash = await client.get("/api/v1/dashboard/overview?days=7", headers=headers)
+            assert dash.status_code == 200
+            assert dash.json()["kpis"]["total_runs"] >= 1
+            assert len(dash.json()["daily_trend"]) == 7
+
+
+def test_json_schema_to_pydantic_args_schema():
+    from app.modules.runtime.deepagents_harness import json_schema_to_pydantic
+
+    model_cls = json_schema_to_pydantic(
+        "search_issues",
+        {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search keyword"},
+                "limit": {"type": "integer", "default": 10},
+            },
+            "required": ["query"],
+        },
+    )
+    inst = model_cls(query="timeout")
+    assert inst.query == "timeout"
+    assert inst.limit == 10

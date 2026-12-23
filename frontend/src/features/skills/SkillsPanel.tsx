@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  Eye,
   FileText,
   GitBranch,
   History,
@@ -11,7 +12,9 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
+import { ConfirmModal } from "../../components/ConfirmModal";
 import { Modal } from "../../components/Modal";
+import { Toast } from "../../components/Toast";
 import { apiFetch } from "../../lib/api";
 
 interface SkillsPanelProps {
@@ -39,6 +42,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
   });
   const [previewFile, setPreviewFile] = useState<{ path: string; content: string } | null>(null);
   const [syncingSkillId, setSyncingSkillId] = useState<string | null>(null);
+  const [confirmDeleteSkill, setConfirmDeleteSkill] = useState<any>(null);
 
   // Inline Skill Form
   const [inScope, setInScope] = useState("tenant");
@@ -229,13 +233,25 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
     }
   }
 
-  async function handleDeleteSkill(skill: any) {
-    if (!window.confirm(`确定要删除 Skill「${skill.name}」吗？`)) return;
+  async function executeDeleteSkill() {
+    if (!confirmDeleteSkill) return;
+    const skill = confirmDeleteSkill;
+    setConfirmDeleteSkill(null);
     setError("");
     try {
       await apiFetch(`/skills/${skill.id}`, { method: "DELETE" });
       setNotice(`Skill「${skill.name}」已删除`);
       await loadSkills();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  async function handlePreviewInline(versionId: string, label: string) {
+    if (!versionSkill) return;
+    try {
+      const res = await apiFetch(`/skills/${versionSkill.id}/versions/${versionId}/files`);
+      setPreviewFile({ path: `${versionSkill.slug} (${label})`, content: res.inline_content || "(空正文)" });
     } catch (err: any) {
       setError(err.message);
     }
@@ -300,6 +316,28 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
         </div>
       </div>
 
+      {/* Stats Strip */}
+      <div className="grid grid-cols-3 gap-3">
+        <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3">
+          <div className="text-[11px] text-zinc-500">纯指令型 (inline)</div>
+          <div className="text-xl font-semibold font-mono text-amber-300 mt-0.5">
+            {skills.filter((s) => s.kind === "inline").length}
+          </div>
+        </div>
+        <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3">
+          <div className="text-[11px] text-zinc-500">渐进式技能包 (progressive)</div>
+          <div className="text-xl font-semibold font-mono text-emerald-300 mt-0.5">
+            {skills.filter((s) => s.kind === "progressive").length}
+          </div>
+        </div>
+        <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3">
+          <div className="text-[11px] text-zinc-500">GitHub 仓库同步</div>
+          <div className="text-xl font-semibold font-mono text-indigo-300 mt-0.5">
+            {skills.filter((s) => s.source_type === "github").length}
+          </div>
+        </div>
+      </div>
+
       {/* Search & Filter */}
       <div className="flex flex-wrap gap-2">
         <div className="relative flex-1 min-w-[220px]">
@@ -326,8 +364,8 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
         </button>
       </div>
 
-      {error && <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-lg p-3">{error}</div>}
-      {notice && <div className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-800 rounded-lg p-3">{notice}</div>}
+      <Toast message={notice} type="success" onClose={() => setNotice("")} />
+      {error && <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-xl p-3">{error}</div>}
 
       {/* Skill Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -377,7 +415,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
                   <History className="w-3 h-3" /> 版本
                 </button>
                 <button
-                  onClick={() => handleDeleteSkill(s)}
+                  onClick={() => setConfirmDeleteSkill(s)}
                   className="text-zinc-500 hover:text-rose-400 p-1 rounded"
                   title="删除 Skill"
                 >
@@ -591,14 +629,23 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
                       </div>
                     )}
                   </div>
-                  {!isActive && (
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
-                      onClick={() => handleRollback(v.id)}
-                      className="flex items-center gap-1 text-xs bg-zinc-800 hover:bg-indigo-600 px-2.5 py-1.5 rounded-lg shrink-0 transition"
+                      type="button"
+                      onClick={() => handlePreviewInline(v.id, v.version_label)}
+                      className="flex items-center gap-1 text-xs bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 px-2.5 py-1.5 rounded-lg text-zinc-300 transition"
                     >
-                      <RotateCcw className="w-3 h-3" /> 回滚此版
+                      <Eye className="w-3 h-3" /> 预览正文
                     </button>
-                  )}
+                    {!isActive && (
+                      <button
+                        onClick={() => handleRollback(v.id)}
+                        className="flex items-center gap-1 text-xs bg-zinc-800 hover:bg-indigo-600 px-2.5 py-1.5 rounded-lg transition"
+                      >
+                        <RotateCcw className="w-3 h-3" /> 回滚此版
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -633,6 +680,13 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
           )}
         </div>
       </Modal>
+      <ConfirmModal
+        open={Boolean(confirmDeleteSkill)}
+        title="删除 Skill"
+        description={`确定要删除 Skill「${confirmDeleteSkill?.name || ""}」吗？已发布 Agent 版本快照仍将保留历史记录。`}
+        onConfirm={executeDeleteSkill}
+        onCancel={() => setConfirmDeleteSkill(null)}
+      />
     </div>
   );
 }

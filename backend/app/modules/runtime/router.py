@@ -19,7 +19,11 @@ from app.modules.agents.models import (
     AgentToolBinding,
     AgentVersion,
 )
-from app.modules.billing.service import check_and_enforce_quota
+from app.modules.billing.service import (
+    acquire_concurrent_run_slot,
+    check_and_enforce_quota,
+    release_concurrent_run_slot,
+)
 from app.modules.iam.deps import RequestContext, decrypt_secret, require_role
 from app.modules.mcp.client import call_mcp_tool
 from app.modules.mcp.models import McpServer
@@ -65,6 +69,7 @@ class _McpExecutableTool:
             tool_name=self.spec.name,
             arguments=arguments,
             timeout_ms=self._server.timeout_ms,
+            transport=self._server.transport,
         )
 
 
@@ -206,6 +211,7 @@ async def stream_agent_run(
                     default_params=m_cfg.default_params,
                     extra_headers=prov.extra_headers,
                     extra_config=prov.extra_config,
+                    reasoning_effort=body.reasoning_effort,
                 )
                 model_binding = {
                     "model_config_id": str(m_cfg.id),
@@ -350,6 +356,7 @@ async def stream_agent_run(
     )
 
     harness = harness_registry.get(harness_type)
+    await acquire_concurrent_run_slot(db, ctx.tenant_id)
 
     async def event_generator():
         seq = 1
@@ -488,5 +495,6 @@ async def stream_agent_run(
                     "latency_ms": latency_ms,
                 },
             )
+            await release_concurrent_run_slot(ctx.tenant_id)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

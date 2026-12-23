@@ -154,9 +154,10 @@ event: run.completed
 data: {"seq":28,"run_id":"...","trace_id":"...","usage":{"input_tokens":4210,"output_tokens":890,"total_cost_usd":0.0215},"latency_ms":6840}
 ```
 
-### 2.8 类 Langfuse Trace 可观测（`observability`）
+### 2.8 类 Langfuse Trace 可观测与监控大盘（`observability`）
 | Method | Endpoint | 说明 |
 | :--- | :--- | :--- |
+| `GET` | `/dashboard/overview?days=7\|14\|30` | 租户监控大盘全量实时聚合（KPI、每日调用/异常趋势、Top Agents、模型分布、活跃沙箱数、最近 Trace） |
 | `GET` | `/traces?agent_id=...&agent_version_id=...&status=...&from=...&to=...` | 多维筛选 Trace 列表 |
 | `GET` | `/traces/{trace_id}` | 获取 Trace 概览 + 完整 `spans` 树（用于前端 Loop 瀑布流渲染） |
 | `GET` | `/traces/{trace_id}/spans/{span_id}/payload` | 按需读取卸载到对象存储的超大 Prompt / Tool Output（>64KB） |

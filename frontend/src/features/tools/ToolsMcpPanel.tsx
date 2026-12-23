@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Play, Plus, RefreshCw, Server, ShieldAlert, Trash2, Wrench } from "lucide-react";
+import { ChevronDown, ChevronRight, Play, Plus, RefreshCw, Server, ShieldAlert, Trash2, Wrench } from "lucide-react";
+import { ConfirmModal } from "../../components/ConfirmModal";
 import { Modal } from "../../components/Modal";
+import { Toast } from "../../components/Toast";
 import { apiFetch } from "../../lib/api";
 
 interface ToolsMcpPanelProps {
@@ -16,6 +18,9 @@ export function ToolsMcpPanel({ tenantId, isPlatformAdmin }: ToolsMcpPanelProps)
   const [notice, setNotice] = useState("");
   const [syncingId, setSyncingId] = useState<string | null>(null);
 
+  const [subTab, setSubTab] = useState<"tools" | "mcp">("tools");
+  const [expandedMcpId, setExpandedMcpId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: "tool" | "mcp"; item: any } | null>(null);
   const [showToolModal, setShowToolModal] = useState(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
   const [testTool, setTestTool] = useState<any>(null);
@@ -130,12 +135,19 @@ export function ToolsMcpPanel({ tenantId, isPlatformAdmin }: ToolsMcpPanelProps)
     }
   }
 
-  async function handleDeleteTool(tool: any) {
-    if (!window.confirm(`确定要删除 Tool「${tool.display_name}」吗？`)) return;
+  async function executeConfirmDelete() {
+    if (!confirmDelete) return;
+    const { kind, item } = confirmDelete;
+    setConfirmDelete(null);
     setError("");
     try {
-      await apiFetch(`/tools/${tool.id}`, { method: "DELETE" });
-      setNotice(`Tool「${tool.display_name}」已删除`);
+      if (kind === "tool") {
+        await apiFetch(`/tools/${item.id}`, { method: "DELETE" });
+        setNotice(`Tool「${item.display_name}」已删除`);
+      } else {
+        await apiFetch(`/mcp-servers/${item.id}`, { method: "DELETE" });
+        setNotice(`MCP Server「${item.name}」已删除`);
+      }
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -158,18 +170,6 @@ export function ToolsMcpPanel({ tenantId, isPlatformAdmin }: ToolsMcpPanelProps)
       setTestOutput(`ERROR: ${err.message}`);
     } finally {
       setTesting(false);
-    }
-  }
-
-  async function handleDeleteMcp(mcp: any) {
-    if (!window.confirm(`确定要删除 MCP Server「${mcp.name}」吗？`)) return;
-    setError("");
-    try {
-      await apiFetch(`/mcp-servers/${mcp.id}`, { method: "DELETE" });
-      setNotice(`MCP Server「${mcp.name}」已删除`);
-      await loadAll();
-    } catch (err: any) {
-      setError(err.message);
     }
   }
 
@@ -212,17 +212,39 @@ export function ToolsMcpPanel({ tenantId, isPlatformAdmin }: ToolsMcpPanelProps)
         </div>
       </div>
 
-      {error && <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-lg p-3">{error}</div>}
-      {notice && <div className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-800 rounded-lg p-3">{notice}</div>}
+      <Toast message={notice} type="success" onClose={() => setNotice("")} />
+      {error && <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-xl p-3">{error}</div>}
+
+      {/* Top Clean Dual Tabs */}
+      <div className="flex gap-2 border-b border-zinc-800 pb-3">
+        <button
+          onClick={() => setSubTab("tools")}
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium transition ${
+            subTab === "tools"
+              ? "bg-indigo-600/20 text-indigo-300 border border-indigo-500/40"
+              : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
+          }`}
+        >
+          <Wrench className="w-3.5 h-3.5" /> 自定义与内置 Tools ({tools.length})
+        </button>
+        <button
+          onClick={() => setSubTab("mcp")}
+          className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium transition ${
+            subTab === "mcp"
+              ? "bg-emerald-600/20 text-emerald-300 border border-emerald-500/40"
+              : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
+          }`}
+        >
+          <Server className="w-3.5 h-3.5" /> MCP Servers ({mcps.length})
+        </button>
+      </div>
 
       {/* Custom Tools */}
+      {subTab === "tools" && (
       <div className="space-y-3">
-        <h3 className="text-sm font-medium text-zinc-300 flex items-center gap-2">
-          <Wrench className="w-4 h-4 text-indigo-400" /> 自定义与内置 Tools ({tools.length})
-        </h3>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {tools.map((t) => (
-            <div key={t.id} className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-1.5">
+            <div key={t.id} className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-4 space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="font-medium text-sm text-white">{t.display_name}</span>
                 <div className="flex items-center gap-1.5">
@@ -238,7 +260,7 @@ export function ToolsMcpPanel({ tenantId, isPlatformAdmin }: ToolsMcpPanelProps)
                   >
                     <Play className="w-3.5 h-3.5" />
                   </button>
-                  <button onClick={() => handleDeleteTool(t)} className="text-zinc-500 hover:text-rose-400 p-1 rounded" title="删除 Tool">
+                  <button onClick={() => setConfirmDelete({ kind: "tool", item: t })} className="text-zinc-500 hover:text-rose-400 p-1 rounded" title="删除 Tool">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -253,59 +275,80 @@ export function ToolsMcpPanel({ tenantId, isPlatformAdmin }: ToolsMcpPanelProps)
             </div>
           ))}
           {tools.length === 0 && (
-            <div className="col-span-full text-xs text-zinc-500 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-xl p-6 text-center">
+            <div className="col-span-full text-xs text-zinc-500 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-2xl p-8 text-center">
               暂无自定义 Tool，点击右上角「新建自定义 Tool」添加 HTTP 接口或沙箱脚本工具。
             </div>
           )}
         </div>
       </div>
+      )}
 
       {/* MCP Servers */}
+      {subTab === "mcp" && (
       <div className="space-y-3">
-        <h3 className="text-sm font-medium text-zinc-300 flex items-center gap-2">
-          <Server className="w-4 h-4 text-emerald-400" /> MCP Servers ({mcps.length})
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {mcps.map((m) => (
-            <div key={m.id} className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {mcps.map((m) => {
+            const expanded = expandedMcpId === m.id;
+            const cachedList: any[] = m.cached_tools || [];
+            return (
+            <div key={m.id} className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-4 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="font-medium text-sm text-white">{m.name}</span>
                 <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-emerald-300">{m.transport}</span>
               </div>
-              <div className="text-[11px] text-zinc-400 truncate">{m.endpoint_url}</div>
+              <div className="text-[11px] font-mono text-zinc-400 truncate">{m.endpoint_url}</div>
               <div className="text-[11px] text-zinc-500">
-                scope: {m.scope} · auth: {m.auth_type} · 已发现工具: {m.cached_tools?.length || 0}
+                scope: {m.scope} · auth: {m.auth_type} · 已发现工具: {cachedList.length}
               </div>
               <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between">
-                <button onClick={() => handleDeleteMcp(m)} className="text-zinc-500 hover:text-rose-400 p-1 rounded" title="删除 MCP Server">
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-2">
+                  <button onClick={() => setConfirmDelete({ kind: "mcp", item: m })} className="text-zinc-500 hover:text-rose-400 p-1 rounded" title="删除 MCP Server">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                  {cachedList.length > 0 && (
+                    <button
+                      onClick={() => setExpandedMcpId(expanded ? null : m.id)}
+                      className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200"
+                    >
+                      {expanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      {expanded ? "收起工具详情" : `展开 ${cachedList.length} 个工具 Schema`}
+                    </button>
+                  )}
+                </div>
                 <button
                   disabled={syncingId === m.id}
                   onClick={() => handleSyncMcp(m.id)}
-                  className="flex items-center gap-1 text-[11px] bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 rounded-md text-zinc-200"
+                  className="flex items-center gap-1 text-[11px] bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 rounded-lg text-zinc-200"
                 >
                   <RefreshCw className={`w-3 h-3 ${syncingId === m.id ? "animate-spin" : ""}`} /> 同步工具
                 </button>
               </div>
-              {m.cached_tools?.length > 0 && (
-                <div className="flex flex-wrap gap-1 pt-1">
-                  {m.cached_tools.slice(0, 6).map((ct: any) => (
-                    <span key={ct.name} className="text-[10px] font-mono bg-zinc-950 border border-zinc-800 px-1.5 py-0.5 rounded text-zinc-400">
-                      {ct.name}
-                    </span>
+              {expanded && cachedList.length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-zinc-800/60 max-h-60 overflow-y-auto">
+                  {cachedList.map((ct: any) => (
+                    <div key={ct.name} className="bg-zinc-950 border border-zinc-800/80 rounded-xl p-2.5 text-[11px] space-y-1">
+                      <div className="font-mono font-medium text-emerald-300">{ct.name}</div>
+                      {ct.description && <div className="text-zinc-400">{ct.description}</div>}
+                      {ct.inputSchema?.properties && (
+                        <div className="text-[10px] font-mono text-zinc-500">
+                          args: {Object.keys(ct.inputSchema.properties).join(", ")}
+                        </div>
+                      )}
+                    </div>
                   ))}
                 </div>
               )}
             </div>
-          ))}
+            );
+          })}
           {mcps.length === 0 && (
-            <div className="col-span-full text-xs text-zinc-500 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-xl p-6 text-center">
+            <div className="col-span-full text-xs text-zinc-500 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-2xl p-8 text-center">
               暂无 MCP Server，点击右上角「注册 MCP Server」接入 Streamable HTTP 或 SSE 远程服务。
             </div>
           )}
         </div>
       </div>
+      )}
 
       {/* Modal: Create Custom Tool */}
       <Modal open={showToolModal} title="新建自定义 Tool" subtitle="统一封装为标准工具，可直接挂载到任意 Agent" onClose={() => setShowToolModal(false)}>
@@ -466,6 +509,13 @@ export function ToolsMcpPanel({ tenantId, isPlatformAdmin }: ToolsMcpPanelProps)
           </div>
         </form>
       </Modal>
+      <ConfirmModal
+        open={Boolean(confirmDelete)}
+        title={confirmDelete?.kind === "tool" ? "删除自定义 Tool" : "删除 MCP Server"}
+        description={`确定要删除「${confirmDelete?.kind === "tool" ? confirmDelete?.item?.display_name : confirmDelete?.item?.name}」吗？`}
+        onConfirm={executeConfirmDelete}
+        onCancel={() => setConfirmDelete(null)}
+      />
     </div>
   );
 }
