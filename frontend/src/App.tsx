@@ -25,12 +25,23 @@ import { SkillsPanel } from "./features/skills/SkillsPanel";
 import { ToolsPanel } from "./features/tools/ToolsPanel";
 import { TracesPanel } from "./features/traces/TracesPanel";
 import { VaultPanel } from "./features/vault/VaultPanel";
-import { apiFetch, clearAuth, getAuth, setAuth } from "./lib/api";
-import { ThemeSwitcher } from "./lib/theme";
+import {
+  apiFetch,
+  getAuth,
+  isTokenExpiringSoon,
+  logoutSession,
+  refreshAccessToken,
+  setAuth,
+  subscribeAuthExpired,
+  subscribeTokenRefreshed,
+} from "./lib/api";
+import { LanguageSwitcher, useI18n } from "./lib/i18n";
+import { ThemeCycleButton, ThemeSwitcher } from "./lib/theme";
 
 type Tab = "dashboard" | "chat" | "agents" | "skills" | "mcp" | "tools" | "models" | "traces" | "billing" | "vault" | "iam";
 
 export default function App() {
+  const { t } = useI18n();
   const [token, setToken] = useState(getAuth().token);
   const [tenantId, setTenantId] = useState(getAuth().tenantId);
   const [me, setMe] = useState<any>(null);
@@ -42,12 +53,18 @@ export default function App() {
   const [password, setPassword] = useState("Admin123!ChangeMe");
   const [error, setError] = useState("");
 
-  function handleLogout() {
-    clearAuth();
+  function resetLocalSession(expiredMessage = "") {
     setToken("");
     setTenantId("");
     setMe(null);
     setInspectTraceId(null);
+    setChatAgentId(null);
+    if (expiredMessage) setError(expiredMessage);
+  }
+
+  async function handleLogout() {
+    await logoutSession();
+    resetLocalSession("");
   }
 
   async function loadMe() {
@@ -63,13 +80,50 @@ export default function App() {
       }
       setTenantId(nextTenantId);
     } catch {
-      handleLogout();
+      await handleLogout();
     }
   }
 
+  const isAuthenticated = Boolean(token);
+
   useEffect(() => {
-    if (token) loadMe();
-  }, [token]);
+    const unsubRefresh = subscribeTokenRefreshed((newToken) => {
+      setToken(newToken);
+    });
+    const unsubExpired = subscribeAuthExpired(() => {
+      resetLocalSession(t("app.sessionExpired"));
+    });
+    return () => {
+      unsubRefresh();
+      unsubExpired();
+    };
+  }, [t]);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      loadMe();
+    }
+  }, [isAuthenticated]);
+
+  // Proactive silent refresh: check every 60s and whenever the browser tab becomes visible again
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const checkAndRefresh = () => {
+      const current = getAuth().token;
+      if (current && isTokenExpiringSoon(current, 180)) {
+        void refreshAccessToken();
+      }
+    };
+    const timer = window.setInterval(checkAndRefresh, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") checkAndRefresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [isAuthenticated]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -91,7 +145,8 @@ export default function App() {
   if (!token) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-zinc-950 px-4 relative overflow-hidden">
-        <div className="absolute top-5 right-5 z-10">
+        <div className="absolute top-5 right-5 z-10 flex items-center gap-2">
+          <LanguageSwitcher variant="pill" />
           <ThemeSwitcher />
         </div>
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(99,102,241,0.16),_transparent_60%)] pointer-events-none" />
@@ -104,8 +159,8 @@ export default function App() {
               <Box className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-lg font-semibold text-white tracking-tight">AgentHub Platform</h1>
-              <p className="text-xs text-zinc-400">企业级多租户 Agent 基础设施控制台</p>
+              <h1 className="text-lg font-semibold text-white tracking-tight">{t("app.brandFull")}</h1>
+              <p className="text-xs text-zinc-400">{t("app.loginSubtitle")}</p>
             </div>
           </div>
 
@@ -115,7 +170,7 @@ export default function App() {
 
           <div className="space-y-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1.5">企业邮箱</label>
+              <label className="block text-xs text-zinc-400 mb-1.5">{t("app.email")}</label>
               <input
                 className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none transition"
                 value={email}
@@ -123,7 +178,7 @@ export default function App() {
               />
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1.5">密码</label>
+              <label className="block text-xs text-zinc-400 mb-1.5">{t("app.password")}</label>
               <input
                 type="password"
                 className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none transition"
@@ -137,7 +192,7 @@ export default function App() {
             type="submit"
             className="w-full bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-sm font-medium py-2.5 rounded-xl transition shadow-lg shadow-indigo-600/20"
           >
-            登录控制台
+            {t("app.signIn")}
           </button>
         </form>
       </div>
@@ -146,29 +201,29 @@ export default function App() {
 
   const navGroups: { title: string; items: { id: Tab; label: string; icon: React.ReactNode }[] }[] = [
     {
-      title: "工作区",
+      title: t("nav.group.workspace"),
       items: [
-        { id: "dashboard", label: "监控大盘", icon: <LayoutDashboard className="w-4 h-4" /> },
-        { id: "chat", label: "对话工作台", icon: <MessageSquare className="w-4 h-4" /> },
+        { id: "dashboard", label: t("nav.dashboard"), icon: <LayoutDashboard className="w-4 h-4" /> },
+        { id: "chat", label: t("nav.chat"), icon: <MessageSquare className="w-4 h-4" /> },
       ],
     },
     {
-      title: "编排与资产",
+      title: t("nav.group.orchestration"),
       items: [
-        { id: "agents", label: "Agent Hub", icon: <Bot className="w-4 h-4" /> },
-        { id: "skills", label: "Skill 市场", icon: <Sparkles className="w-4 h-4" /> },
-        { id: "mcp", label: "MCP Hub", icon: <Server className="w-4 h-4" /> },
-        { id: "tools", label: "自定义 Tools", icon: <Wrench className="w-4 h-4" /> },
-        { id: "models", label: "模型网关", icon: <Cpu className="w-4 h-4" /> },
+        { id: "agents", label: t("nav.agents"), icon: <Bot className="w-4 h-4" /> },
+        { id: "skills", label: t("nav.skills"), icon: <Sparkles className="w-4 h-4" /> },
+        { id: "mcp", label: t("nav.mcp"), icon: <Server className="w-4 h-4" /> },
+        { id: "tools", label: t("nav.tools"), icon: <Wrench className="w-4 h-4" /> },
+        { id: "models", label: t("nav.models"), icon: <Cpu className="w-4 h-4" /> },
       ],
     },
     {
-      title: "观测与治理",
+      title: t("nav.group.governance"),
       items: [
-        { id: "traces", label: "Trace 链式观测", icon: <Activity className="w-4 h-4" /> },
-        { id: "billing", label: "配额与计费", icon: <CreditCard className="w-4 h-4" /> },
-        { id: "vault", label: "凭据保险箱", icon: <Lock className="w-4 h-4" /> },
-        { id: "iam", label: "IAM 与多租户", icon: <Shield className="w-4 h-4" /> },
+        { id: "traces", label: t("nav.traces"), icon: <Activity className="w-4 h-4" /> },
+        { id: "billing", label: t("nav.billing"), icon: <CreditCard className="w-4 h-4" /> },
+        { id: "vault", label: t("nav.vault"), icon: <Lock className="w-4 h-4" /> },
+        { id: "iam", label: t("nav.iam"), icon: <Shield className="w-4 h-4" /> },
       ],
     },
   ];
@@ -182,15 +237,15 @@ export default function App() {
             <Box className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-sm font-semibold text-white leading-tight">AgentHub</div>
-            <div className="text-[10px] text-zinc-500">Enterprise Control Plane</div>
+            <div className="text-sm font-semibold text-white leading-tight">{t("app.brand")}</div>
+            <div className="text-[10px] text-zinc-500">{t("app.subtitle")}</div>
           </div>
         </div>
 
         {/* Workspace / Tenant Switcher */}
         <div className="mb-5 px-1">
           <label className="text-[10px] font-semibold uppercase tracking-widest text-zinc-500 block mb-1.5 px-1">
-            当前租户空间
+            {t("app.currentTenant")}
           </label>
           <select
             className="w-full bg-zinc-900 border border-zinc-800 hover:border-zinc-700 rounded-xl px-2.5 py-2 text-xs text-zinc-100 focus:outline-none focus:border-indigo-500 transition"
@@ -241,24 +296,25 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Theme Switcher & User Footer */}
-        <div className="pt-3 mt-3 border-t border-zinc-800/80 space-y-3 px-1">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[10px] font-semibold uppercase tracking-widest text-zinc-500">外观主题</span>
-            <ThemeSwitcher />
-          </div>
-          <div className="flex items-center justify-between px-1">
-            <div className="min-w-0">
+        {/* Compact User Footer with Single-Icon Theme Cycle, Language Switcher & Logout */}
+        <div className="pt-3 mt-3 border-t border-zinc-800/80 px-1">
+          <div className="flex items-center justify-between gap-1.5 px-1">
+            <div className="min-w-0 flex-1">
               <div className="text-xs font-medium text-zinc-200 truncate">{me?.display_name || "Admin"}</div>
               <div className="text-[10px] text-zinc-500 truncate">{me?.email}</div>
             </div>
-            <button
-              onClick={handleLogout}
-              className="text-zinc-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-zinc-900 transition"
-              title="退出登录"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <ThemeCycleButton />
+              <LanguageSwitcher variant="icon" />
+              <button
+                onClick={handleLogout}
+                className="text-zinc-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-zinc-900 transition"
+                title={t("app.signOut")}
+                aria-label={t("app.signOut")}
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -267,7 +323,7 @@ export default function App() {
       <main className="flex-1 p-6 overflow-auto bg-[radial-gradient(ellipse_at_top_right,_rgba(99,102,241,0.06),_transparent_50%)]">
         {!tenantId ? (
           <div className="h-full flex items-center justify-center text-xs text-zinc-400">
-            {me ? "当前账号暂无可用租户空间" : "正在加载租户工作区..."}
+            {me ? t("app.noTenants") : t("app.loadingWorkspace")}
           </div>
         ) : (
           <>

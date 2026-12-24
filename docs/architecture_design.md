@@ -94,7 +94,7 @@ flowchart TD
 ### 3.1 多租户、RBAC 与配额计费（IAM + Quota & Metering）
 
 * **认证与鉴权（AuthN & AuthZ）**：
-  * **一期双入口认证**：Web 端采用邮箱/密码（Argon2id）+ 短效 JWT Access Token + Redis 托管 Refresh Token（支持踢下线）；程序接入采用租户级 API Key（`aghub_sk_...`，SHA-256 哈希存储）。
+  * **一期双入口认证与无感续期**：Web 端采用邮箱/密码（Argon2id）+ 短效 JWT Access Token（30 分钟）+ 14 天 `HttpOnly` Refresh Cookie（Redis 托管 `refresh:{jti}`，校验 `type == "refresh"`，支持主动登出吊销与踢下线）。前端 `apiRawFetch` 封装了**单飞去重（Single-Flight）静默刷新机制**：在 Token 距离过期不足 2 分钟、后台每 60 秒轮询 / 标签页切回（`visibilitychange`）或遭遇 HTTP 401 时自动调用 `/auth/refresh` 并透明重放请求（覆盖 JSON API、SSE 流式对话、HITL 恢复与 Artifact 文件下载）；程序接入采用租户级 API Key（`aghub_sk_...`，SHA-256 哈希存储）。
   * **企业 SSO 扩展**：预留标准 OIDC（OpenID Connect）`IdentityProvider` 接口，可一键对接 Keycloak / Okta / Entra ID / 飞书 / 企微并支持 JIT 自动建号与群组角色映射。
   * **多租户上下文**：请求通过 `X-Tenant-ID`（或 API Key 隐式绑定）解析目标租户，由统一依赖层产出不可变 `RequestContext(user_id, tenant_id, role)`，Repository 层强制注入 `tenant_id` 隔离。
 
@@ -313,7 +313,7 @@ erDiagram
 
 ### 技术栈总览
 * **后端**：Python 3.12+、FastAPI、Pydantic v2、SQLAlchemy 2.0 (Async) + Alembic、`deepagents` + LangGraph、httpx、ARQ / Taskiq（基于 Redis 的轻量异步 Worker）。
-* **前端**：Vite + React 19 + TypeScript + Tailwind CSS + shadcn/ui + TanStack Router & TanStack Query（纯 SPA 静态打包，Nginx 托管，零多余 Node 进程）。
+* **前端**：Vite 5 + React 18 + TypeScript + Tailwind CSS 3（纯 SPA 静态打包，Nginx 托管，零多余 Node 进程）；内置三态外观主题（默认跟随系统 / 白天 / 暗黑，登录后侧边栏采用单图标循环切换，全站卡片/详情页/弹窗完整适配浅色与深色对比度）、全站中英双语（`zh` / `en`）Typed i18n 一键切换，以及基于 `HttpOnly` Refresh Cookie 的单飞自动静默续期客户端。
 * **数据与部署**：PostgreSQL 16 (`pgvector` 镜像)、Redis 7、RustFS (S3 兼容对象存储) / GCS、Docker Compose（本地与轻量私有化）/ Helm Chart（K8s & GKE Agent Sandbox，支持 **Cloud SQL Auth Proxy Native Sidecar + `--auto-iam-authn`** 配合 Workload Identity 实现零密码 IAM 连接 Cloud SQL）。
 
 ### 推荐目录结构
@@ -341,18 +341,22 @@ agenthub-platform/
 │   └── pyproject.toml
 ├── frontend/
 │   ├── src/
-│   │   ├── app/                        # 路由与全局 Layout (租户切换器、侧边栏)
+│   │   ├── App.tsx                     # 全局 Layout、登录页、租户切换器与紧凑底部栏（单图标主题循环 / 中英切换 / 登出）
+│   │   ├── lib/                        # api.ts (单飞无感 Token 续期)、i18n.tsx (中英双语)、theme.tsx (三态主题)、secrets.ts
+│   │   ├── locales/                    # zh.ts / en.ts 公共词典
 │   │   ├── features/
 │   │   │   ├── dashboard/              # 租户监控大盘 (KPI / 每日趋势柱图 / Top Agents / 模型分布 / 沙箱状态 / 实时 Trace 动态)
-│   │   │   ├── chat/                   # 沉浸式对话工作台 (Markdown/GFM/代码复制 / 停止生成 / 沙箱产物卡片与预览下载 / 三态主题)
-│   │   │   ├── agents/                 # Agent Hub、双 Tab 编排绑定、独立沙箱策略开关、模板 Fork、版本发布/回滚与软归档
-│   │   │   ├── skills/                 # Skill 市场 (纯指令 / 压缩包上传 / GitHub 导入与同步 / 文件预览 / 版本回滚)
-│   │   │   ├── tools/                  # 自定义 Tools (含在线试运行) 与 MCP 管理 (Streamable HTTP/SSE 同步)
-│   │   │   ├── models/                 # 模型网关 (含 Vertex AI / OpenAI / Anthropic / Gemini)、连通测试与 Vault 凭据
-│   │   │   ├── traces/                 # Langfuse 风格三栏链式瀑布流 Trace、格式化 Inspector 与版本对比 (v1 vs v2)
+│   │   │   ├── chat/                   # 沉浸式对话工作台 (Markdown/GFM/代码复制 / 停止生成 / HITL 审批卡片 / 沙箱产物卡片与预览下载)
+│   │   │   ├── agents/                 # Agent Hub、全宽只读详情页（展开全部生效 Tools 与 HITL 标识，MCP >3 自动折叠）、双 Tab 编排、模板 Fork 与版本发布/回滚
+│   │   │   ├── skills/                 # Skill 市场 (纯指令 / 压缩包上传 / GitHub 单目录导入与 Monorepo 批量同步 / 类 GitHub 文件树预览 / 版本回滚)
+│   │   │   ├── mcp/                    # 独立 MCP Hub (Streamable HTTP/SSE 注册/编辑/搜索过滤 / 工具目录与结构化入参 Schema 详情页 / 绑定审计)
+│   │   │   ├── tools/                  # 独立自定义 Tools (HTTP API / 沙盒脚本创建编辑 / 在线试运行 / 默认 HITL 开关)
+│   │   │   ├── models/                 # 模型网关 (含 Vertex AI / OpenAI / Anthropic / Gemini)、编辑、连通测试与 Vault 凭据
+│   │   │   ├── traces/                 # Langfuse 风格三栏链式瀑布流 Trace、格式化 Inspector、APPROVAL 节点与版本对比 (v1 vs v2)
 │   │   │   ├── billing/                # 租户配额策略编辑、预算进度条、按模型/Agent 成本分账与账单流水
-│   │   │   └── iam/                    # 多租户管理 (创建自动绑定管理员)、RBAC 成员、API Key 与加密凭据 Vault
-│   │   └── components/                 # shadcn/ui 通用组件
+│   │   │   ├── vault/                  # 独立凭据保险箱 (按用途分类筛选 / 引用计数 / 原地密钥轮换)
+│   │   │   └── iam/                    # 多租户管理 (创建自动绑定管理员)、RBAC 成员与 API Key
+│   │   └── components/                 # Modal / ConfirmModal / Toast 通用组件
 │   └── package.json
 ├── deploy/
 │   ├── docker-compose.yml              # 本地开发 & 轻量私有化一键启动

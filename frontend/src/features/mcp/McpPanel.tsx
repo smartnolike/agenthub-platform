@@ -19,6 +19,7 @@ import { ConfirmModal } from "../../components/ConfirmModal";
 import { Modal } from "../../components/Modal";
 import { Toast } from "../../components/Toast";
 import { apiFetch } from "../../lib/api";
+import { useI18n } from "../../lib/i18n";
 import { sortSecretsByPreferredCategory } from "../../lib/secrets";
 
 interface McpPanelProps {
@@ -44,6 +45,7 @@ function renderSchemaType(meta: any): string {
 }
 
 export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
+  const { tr } = useI18n();
   const [mcps, setMcps] = useState<any[]>([]);
   const [secrets, setSecrets] = useState<any[]>([]);
   const [query, setQuery] = useState("");
@@ -184,7 +186,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
             timeout_ms: Number(mTimeoutMs) || 30000,
           }),
         });
-        setNotice(`MCP Server「${mName.trim()}」配置已更新`);
+        setNotice(tr(`MCP Server「${mName.trim()}」配置已更新`, `MCP Server "${mName.trim()}" updated`));
         setModalOpen(false);
         await loadAll();
         if (detailMcp?.id === editingMcp.id) {
@@ -205,7 +207,12 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
             timeout_ms: Number(mTimeoutMs) || 30000,
           }),
         });
-        setNotice("MCP Server 注册成功，请点击「同步工具」拉取可用工具列表");
+        setNotice(
+          tr(
+            "MCP Server 注册成功，请点击「同步工具」拉取可用工具列表",
+            "MCP Server registered. Click Sync to discover available tools.",
+          ),
+        );
         setModalOpen(false);
         await loadAll();
       }
@@ -221,13 +228,13 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
     setError("");
     try {
       const res = await apiFetch(`/mcp-servers/${serverId}/sync`, { method: "POST" });
-      setNotice(`同步成功：共发现 ${res.tool_count} 个 MCP Tools`);
+      setNotice(tr(`同步成功：共发现 ${res.tool_count} 个 MCP Tools`, `Sync succeeded: discovered ${res.tool_count} MCP tools`));
       await loadAll();
       if (detailMcp?.id === serverId) {
         await openDetail({ id: serverId });
       }
     } catch (err: any) {
-      setError(`同步失败：${err.message}`);
+      setError(tr(`同步失败：${err.message}`, `Sync failed: ${err.message}`));
     } finally {
       setSyncingId(null);
     }
@@ -240,7 +247,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
     setError("");
     try {
       await apiFetch(`/mcp-servers/${target.id}`, { method: "DELETE" });
-      setNotice(`MCP Server「${target.name}」已删除`);
+      setNotice(tr(`MCP Server「${target.name}」已删除`, `MCP Server "${target.name}" deleted`));
       if (detailMcp?.id === target.id) setDetailMcp(null);
       await loadAll();
     } catch (err: any) {
@@ -279,7 +286,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
               onClick={() => setDetailMcp(null)}
               className="inline-flex items-center gap-1.5 text-xs bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 px-3 py-1.5 rounded-xl transition"
             >
-              <ArrowLeft className="w-3.5 h-3.5" /> 返回 MCP Hub
+              <ArrowLeft className="w-3.5 h-3.5" /> {tr("返回 MCP Hub", "Back to MCP Hub")}
             </button>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
@@ -294,7 +301,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
                       : "bg-amber-500/15 text-amber-300 border-amber-500/30"
                   }`}
                 >
-                  {detailMcp.sync_status === "ok" ? "已同步" : detailMcp.sync_status || "待同步"}
+                  {detailMcp.sync_status === "ok" ? tr("已同步", "Synced") : detailMcp.sync_status || tr("待同步", "Pending")}
                 </span>
               </div>
               <p className="text-xs text-zinc-400 mt-0.5 truncate">{detailMcp.description || detailMcp.endpoint_url}</p>
@@ -310,13 +317,13 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
                   className="inline-flex items-center gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-3 py-1.5 rounded-xl transition disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${syncingId === detailMcp.id ? "animate-spin" : ""}`} />
-                  {syncingId === detailMcp.id ? "同步中..." : "立即同步 Tools"}
+                  {syncingId === detailMcp.id ? tr("同步中...", "Syncing...") : tr("立即同步 Tools", "Sync Tools Now")}
                 </button>
                 <button
                   onClick={() => openEditModal(detailMcp)}
                   className="inline-flex items-center gap-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3 py-1.5 rounded-xl transition"
                 >
-                  <Pencil className="w-3.5 h-3.5" /> 编辑配置
+                  <Pencil className="w-3.5 h-3.5" /> {tr("编辑配置", "Edit Config")}
                 </button>
               </>
             )}
@@ -335,7 +342,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
             <div className="text-xs font-mono text-zinc-200 break-all">{detailMcp.endpoint_url}</div>
           </div>
           <div className="bg-zinc-900/75 border border-zinc-800 rounded-xl p-3.5">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">认证方式</div>
+            <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">{tr("认证方式", "Authentication")}</div>
             <div className="text-xs text-zinc-200 flex items-center gap-1.5">
               <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
               <span className="font-mono">{detailMcp.auth_type}</span>
@@ -347,7 +354,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
             </div>
           </div>
           <div className="bg-zinc-900/75 border border-zinc-800 rounded-xl p-3.5">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">超时 / 工具数</div>
+            <div className="text-[10px] uppercase tracking-wider text-zinc-500 mb-1">{tr("超时 / 工具数", "Timeout / Tools")}</div>
             <div className="text-xs text-zinc-200 flex items-center gap-2 font-mono">
               <Clock className="w-3.5 h-3.5 text-indigo-400" />
               {detailMcp.timeout_ms}ms · {allTools.length} tools
@@ -360,14 +367,14 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
           <div className="lg:col-span-4 bg-zinc-900/75 border border-zinc-800 rounded-2xl p-3.5 flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                <Wrench className="w-3.5 h-3.5 text-emerald-400" /> 工具目录 ({filteredTools.length}/{allTools.length})
+                <Wrench className="w-3.5 h-3.5 text-emerald-400" /> {tr("工具目录", "Tool Catalog")} ({filteredTools.length}/{allTools.length})
               </span>
             </div>
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 className="w-full bg-zinc-950 border border-zinc-800 focus:border-emerald-500 rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none"
-                placeholder="过滤工具名或描述..."
+                placeholder={tr("过滤工具名或描述...", "Filter tool name or description...")}
                 value={toolSearch}
                 onChange={(e) => setToolSearch(e.target.value)}
               />
@@ -395,7 +402,9 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
               })}
               {filteredTools.length === 0 && (
                 <div className="text-xs text-zinc-500 text-center py-8">
-                  {allTools.length === 0 ? "尚未同步工具，请点击右上角「立即同步 Tools」" : "无匹配工具"}
+                  {allTools.length === 0
+                    ? tr("尚未同步工具，请点击右上角「立即同步 Tools」", "No tools synced yet. Click Sync Tools Now above.")
+                    : tr("无匹配工具", "No matching tools")}
                 </div>
               )}
             </div>
@@ -407,23 +416,23 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
                 <div className="border-b border-zinc-800 pb-3">
                   <div className="text-sm font-mono font-semibold text-emerald-300">{activeTool.name}</div>
                   <p className="text-xs text-zinc-300 mt-1 leading-relaxed">
-                    {activeTool.description || "该 MCP 工具未提供描述。"}
+                    {activeTool.description || tr("该 MCP 工具未提供描述。", "No description provided by this MCP tool.")}
                   </p>
                 </div>
 
                 <div>
                   <div className="text-xs font-semibold text-zinc-200 mb-2">
-                    入参 Schema（{propEntries.length} 个参数）
+                    {tr(`入参 Schema（${propEntries.length} 个参数）`, `Input Schema (${propEntries.length} parameters)`)}
                   </div>
                   {propEntries.length > 0 ? (
                     <div className="overflow-x-auto rounded-xl border border-zinc-800">
                       <table className="w-full text-left text-xs">
                         <thead className="bg-zinc-950 text-zinc-400 border-b border-zinc-800">
                           <tr>
-                            <th className="px-3 py-2">参数名</th>
-                            <th className="px-3 py-2">类型</th>
-                            <th className="px-3 py-2">必填</th>
-                            <th className="px-3 py-2">说明</th>
+                            <th className="px-3 py-2">{tr("参数名", "Parameter")}</th>
+                            <th className="px-3 py-2">{tr("类型", "Type")}</th>
+                            <th className="px-3 py-2">{tr("必填", "Required")}</th>
+                            <th className="px-3 py-2">{tr("说明", "Description")}</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-zinc-800/70">
@@ -434,10 +443,10 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
                               <td className="px-3 py-2">
                                 {requiredSet.has(pname) ? (
                                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
-                                    必填
+                                    {tr("必填", "Required")}
                                   </span>
                                 ) : (
-                                  <span className="text-[10px] text-zinc-500">可选</span>
+                                  <span className="text-[10px] text-zinc-500">{tr("可选", "Optional")}</span>
                                 )}
                               </td>
                               <td className="px-3 py-2 text-zinc-400">
@@ -455,13 +464,15 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
                     </div>
                   ) : (
                     <div className="text-xs text-zinc-500 bg-zinc-950/60 border border-zinc-800 rounded-xl p-4">
-                      该工具无需参数或未声明 properties。
+                      {tr("该工具无需参数或未声明 properties。", "This tool takes no parameters or declares no properties.")}
                     </div>
                   )}
                 </div>
               </>
             ) : (
-              <div className="text-xs text-zinc-500 text-center py-12">选择左侧工具查看完整入参定义</div>
+              <div className="text-xs text-zinc-500 text-center py-12">
+                {tr("选择左侧工具查看完整入参定义", "Select a tool on the left to inspect its parameter schema")}
+              </div>
             )}
           </div>
         </div>
@@ -469,7 +480,8 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
         {/* Bound Agents */}
         <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-3">
           <div className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-            <Bot className="w-4 h-4 text-indigo-400" /> 已挂载该 MCP 的 Agents ({detailMcp.bound_agents?.length || 0})
+            <Bot className="w-4 h-4 text-indigo-400" />{" "}
+            {tr("已挂载该 MCP 的 Agents", "Bound Agents")} ({detailMcp.bound_agents?.length || 0})
           </div>
           {(detailMcp.bound_agents || []).length > 0 ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -480,16 +492,19 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="text-xs font-semibold text-white">{ag.name}</div>
-                    <div className="text-[10px] font-mono text-zinc-500">{ag.slug} · {ag.scope}</div>
+                    <div className="text-[10px] font-mono text-zinc-500">
+                      {ag.slug} · {ag.scope}
+                    </div>
                     <div className="flex flex-wrap gap-1 pt-1">
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300">
                         {ag.allowed_tools === null
-                          ? "白名单：全部工具"
-                          : `白名单：${ag.allowed_tools.length} 个工具`}
+                          ? tr("白名单：全部工具", "Allowlist: All tools")
+                          : tr(`白名单：${ag.allowed_tools.length} 个工具`, `Allowlist: ${ag.allowed_tools.length} tools`)}
                       </span>
                       {(ag.approval_required_tools || []).length > 0 && (
                         <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300">
-                          <Shield className="w-2.5 h-2.5" /> 需审批 {ag.approval_required_tools.length} 项
+                          <Shield className="w-2.5 h-2.5" />{" "}
+                          {tr(`需审批 ${ag.approval_required_tools.length} 项`, `${ag.approval_required_tools.length} HITL`)}
                         </span>
                       )}
                     </div>
@@ -498,7 +513,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
               ))}
             </div>
           ) : (
-            <div className="text-xs text-zinc-500">当前暂无 Agent 绑定此 MCP Server。</div>
+            <div className="text-xs text-zinc-500">{tr("当前暂无 Agent 绑定此 MCP Server。", "No agents are currently bound to this MCP server.")}</div>
           )}
         </div>
 
@@ -512,14 +527,17 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
     return (
       <Modal
         open={modalOpen}
-        title={editingMcp ? `编辑 MCP Server — ${editingMcp.name}` : "注册远程 MCP Server"}
-        subtitle="支持 Streamable HTTP / SSE 协议，保存后点击同步即可自动发现所有工具 Schema"
+        title={editingMcp ? tr(`编辑 MCP Server — ${editingMcp.name}`, `Edit MCP Server — ${editingMcp.name}`) : tr("注册远程 MCP Server", "Register Remote MCP Server")}
+        subtitle={tr(
+          "支持 Streamable HTTP / SSE 协议，保存后点击同步即可自动发现所有工具 Schema",
+          "Supports Streamable HTTP & SSE transports; sync after saving to auto-discover tool schemas",
+        )}
         onClose={() => setModalOpen(false)}
       >
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">服务名称</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("服务名称", "Server Name")}</label>
               <input
                 required
                 className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
@@ -529,13 +547,13 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
               />
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">传输协议</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("传输协议", "Transport")}</label>
               <select
                 className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
                 value={mTransport}
                 onChange={(e) => setMTransport(e.target.value)}
               >
-                <option value="streamable_http">Streamable HTTP（推荐）</option>
+                <option value="streamable_http">{tr("Streamable HTTP（推荐）", "Streamable HTTP (Recommended)")}</option>
                 <option value="sse">SSE (Server-Sent Events)</option>
               </select>
             </div>
@@ -554,10 +572,10 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
           </div>
 
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">说明（可选）</label>
+            <label className="block text-xs text-zinc-400 mb-1">{tr("说明（可选）", "Description (Optional)")}</label>
             <input
               className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
-              placeholder="例如：代码仓库检索、PR 审计与 Issue 管理"
+              placeholder={tr("例如：代码仓库检索、PR 审计与 Issue 管理", "e.g. Repository search, PR auditing, and issue tracking")}
               value={mDesc}
               onChange={(e) => setMDesc(e.target.value)}
             />
@@ -565,19 +583,19 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">认证方式</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("认证方式", "Auth Type")}</label>
               <select
                 className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
                 value={mAuthType}
                 onChange={(e) => setMAuthType(e.target.value)}
               >
-                <option value="none">无认证 (none)</option>
+                <option value="none">{tr("无认证 (none)", "None (none)")}</option>
                 <option value="bearer">Bearer Token</option>
-                <option value="api_key_header">自定义 API Key Header</option>
+                <option value="api_key_header">{tr("自定义 API Key Header", "Custom API Key Header")}</option>
               </select>
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">调用超时 (ms)</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("调用超时 (ms)", "Timeout (ms)")}</label>
               <input
                 type="number"
                 min={1000}
@@ -591,7 +609,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
 
           {mAuthType === "api_key_header" && (
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">认证 Header 名称</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("认证 Header 名称", "Auth Header Name")}</label>
               <input
                 className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono text-white"
                 placeholder="X-API-Key"
@@ -603,15 +621,17 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
 
           {mAuthType !== "none" && (
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">认证凭据（Vault，优先显示 MCP 鉴权类）</label>
+              <label className="block text-xs text-zinc-400 mb-1">
+                {tr("认证凭据（Vault，优先显示 MCP 鉴权类）", "Auth Secret (Vault, MCP Auth prioritized)")}
+              </label>
               <select
                 className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
                 value={mSecretId}
                 onChange={(e) => setMSecretId(e.target.value)}
               >
-                <option value="">请选择加密凭据...</option>
+                <option value="">{tr("请选择加密凭据...", "Select an encrypted secret...")}</option>
                 {mcpSecrets.length > 0 && (
-                  <optgroup label="推荐：MCP 鉴权凭据">
+                  <optgroup label={tr("推荐：MCP 鉴权凭据", "Recommended: MCP Auth")}>
                     {mcpSecrets.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name} ({s.scope})
@@ -620,7 +640,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
                   </optgroup>
                 )}
                 {otherSecrets.length > 0 && (
-                  <optgroup label="其他分类凭据">
+                  <optgroup label={tr("其他分类凭据", "Other Categories")}>
                     {otherSecrets.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name} ({s.scope} · {s.category})
@@ -634,14 +654,14 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
 
           {!editingMcp && isPlatformAdmin && (
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">作用域</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("作用域", "Scope")}</label>
               <select
                 className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
                 value={mScope}
                 onChange={(e) => setMScope(e.target.value)}
               >
-                <option value="tenant">租户私有 (tenant)</option>
-                <option value="global">全局共享 (global)</option>
+                <option value="tenant">{tr("租户私有 (tenant)", "Tenant Private (tenant)")}</option>
+                <option value="global">{tr("全局共享 (global)", "Global Shared (global)")}</option>
               </select>
             </div>
           )}
@@ -652,14 +672,14 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
               onClick={() => setModalOpen(false)}
               className="px-4 py-2 text-xs rounded-lg bg-zinc-800 text-zinc-200"
             >
-              取消
+              {tr("取消", "Cancel")}
             </button>
             <button
               disabled={submitting}
               type="submit"
               className="px-4 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
             >
-              {submitting ? "保存中..." : editingMcp ? "保存修改" : "注册 MCP"}
+              {submitting ? tr("保存中...", "Saving...") : editingMcp ? tr("保存修改", "Save Changes") : tr("注册 MCP", "Register MCP")}
             </button>
           </div>
         </form>
@@ -678,7 +698,10 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
             MCP Hub
           </h2>
           <p className="text-xs text-zinc-400 mt-1">
-            统一管理远程 MCP Server 连接器（Streamable HTTP / SSE）、认证凭据、工具目录发现与 Agent 挂载审计。
+            {tr(
+              "统一管理远程 MCP Server 连接器（Streamable HTTP / SSE）、认证凭据、工具目录发现与 Agent 挂载审计。",
+              "Manage remote MCP servers (Streamable HTTP / SSE), Vault credentials, tool catalog discovery, and bound agent audits.",
+            )}
           </p>
         </div>
 
@@ -686,7 +709,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
           onClick={openCreateModal}
           className="inline-flex items-center gap-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-medium px-3.5 py-2 rounded-xl transition shadow-md shadow-emerald-600/20"
         >
-          <Plus className="w-3.5 h-3.5" /> 注册 MCP Server
+          <Plus className="w-3.5 h-3.5" /> {tr("注册 MCP Server", "Register MCP Server")}
         </button>
       </div>
 
@@ -701,7 +724,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
           <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             className="w-full bg-zinc-900/90 border border-zinc-800 focus:border-emerald-500 rounded-xl pl-8 pr-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none"
-            placeholder="搜索 MCP 名称、Endpoint 或包含的工具名..."
+            placeholder={tr("搜索 MCP 名称、Endpoint 或包含的工具名...", "Search MCP name, endpoint, or tool name...")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -711,7 +734,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
           value={transportFilter}
           onChange={(e) => setTransportFilter(e.target.value)}
         >
-          <option value="">全部协议</option>
+          <option value="">{tr("全部协议", "All Transports")}</option>
           <option value="streamable_http">Streamable HTTP</option>
           <option value="sse">SSE</option>
         </select>
@@ -720,9 +743,9 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
         >
-          <option value="">全部同步状态</option>
-          <option value="ok">已同步 (ok)</option>
-          <option value="pending">待同步 (pending)</option>
+          <option value="">{tr("全部同步状态", "All Sync Statuses")}</option>
+          <option value="ok">{tr("已同步 (ok)", "Synced (ok)")}</option>
+          <option value="pending">{tr("待同步 (pending)", "Pending (pending)")}</option>
         </select>
       </div>
 
@@ -782,7 +805,9 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
                       </span>
                     ))}
                     {tools.length > 6 && (
-                      <span className="text-[10px] text-zinc-500 px-1.5 py-0.5">+{tools.length - 6} 更多</span>
+                      <span className="text-[10px] text-zinc-500 px-1.5 py-0.5">
+                        {tr(`+${tools.length - 6} 更多`, `+${tools.length - 6} more`)}
+                      </span>
                     )}
                   </div>
                 )}
@@ -794,7 +819,7 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
                   disabled={loadingDetail}
                   className="inline-flex items-center gap-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3 py-1.5 rounded-lg transition"
                 >
-                  <Eye className="w-3.5 h-3.5 text-emerald-400" /> 详情与工具目录
+                  <Eye className="w-3.5 h-3.5 text-emerald-400" /> {tr("详情与工具目录", "Details & Catalog")}
                 </button>
 
                 {canMutate && (
@@ -803,21 +828,21 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
                       onClick={() => handleSyncMcp(m.id)}
                       disabled={syncingId === m.id}
                       className="inline-flex items-center gap-1 text-xs bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 px-2.5 py-1.5 rounded-lg transition"
-                      title="同步 MCP Tools"
+                      title={tr("同步 MCP Tools", "Sync MCP tools")}
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${syncingId === m.id ? "animate-spin" : ""}`} /> 同步
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingId === m.id ? "animate-spin" : ""}`} /> {tr("同步", "Sync")}
                     </button>
                     <button
                       onClick={() => openEditModal(m)}
                       className="text-zinc-400 hover:text-indigo-300 hover:bg-indigo-500/10 p-1.5 rounded-lg transition"
-                      title="编辑 MCP 配置"
+                      title={tr("编辑 MCP 配置", "Edit MCP config")}
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                     <button
                       onClick={() => setConfirmDelete(m)}
                       className="text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 p-1.5 rounded-lg transition"
-                      title="删除 MCP Server"
+                      title={tr("删除 MCP Server", "Delete MCP Server")}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -831,8 +856,10 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
         {filteredMcps.length === 0 && (
           <div className="col-span-full bg-zinc-900/40 border border-dashed border-zinc-800 rounded-2xl p-12 text-center space-y-2">
             <Server className="w-8 h-8 text-zinc-600 mx-auto" />
-            <div className="text-sm text-zinc-300 font-medium">暂无匹配的 MCP Server</div>
-            <div className="text-xs text-zinc-500">支持接入任意远程 Streamable HTTP / SSE MCP 服务。</div>
+            <div className="text-sm text-zinc-300 font-medium">{tr("暂无匹配的 MCP Server", "No matching MCP servers")}</div>
+            <div className="text-xs text-zinc-500">
+              {tr("支持接入任意远程 Streamable HTTP / SSE MCP 服务。", "Connect any remote Streamable HTTP or SSE MCP server.")}
+            </div>
           </div>
         )}
       </div>
@@ -841,9 +868,12 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
 
       <ConfirmModal
         open={Boolean(confirmDelete)}
-        title="确认删除 MCP Server？"
-        description={`将停用「${confirmDelete?.name}」，已绑定它的 Agent 将不再加载该服务提供的工具。`}
-        confirmText="确认删除"
+        title={tr("确认删除 MCP Server？", "Delete MCP Server?")}
+        description={tr(
+          `将停用「${confirmDelete?.name}」，已绑定它的 Agent 将不再加载该服务提供的工具。`,
+          `This will disable "${confirmDelete?.name}". Bound agents will no longer load its tools.`,
+        )}
+        confirmText={tr("确认删除", "Delete")}
         onConfirm={executeDelete}
         onCancel={() => setConfirmDelete(null)}
       />

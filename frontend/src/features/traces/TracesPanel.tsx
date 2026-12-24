@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { Modal } from "../../components/Modal";
 import { apiFetch } from "../../lib/api";
+import { useI18n } from "../../lib/i18n";
 
 interface TracesPanelProps {
   tenantId: string;
@@ -128,11 +129,11 @@ const ROLE_BADGE_STYLE: Record<string, string> = {
   tool: "bg-amber-500/15 text-amber-300 border border-amber-500/30",
 };
 
-function formatTime(iso?: string | null): string {
+function formatTime(iso?: string | null, dateLocale = "zh-CN"): string {
   if (!iso) return "-";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleString("zh-CN", {
+  return d.toLocaleString(dateLocale, {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -312,6 +313,7 @@ function AttributesGridCard({
   span: SpanNode;
   trace: any;
 }) {
+  const { dateLocale } = useI18n();
   const mergedEntries: [string, any][] = [];
   const seen = new Set<string>();
 
@@ -322,17 +324,13 @@ function AttributesGridCard({
     mergedEntries.push([key, val]);
   };
 
-  // 1. Span attributes (most specific: OTel GenAI, TTFT, finish_reason, tool info, etc.)
   Object.entries(span.attributes || {}).forEach(([k, v]) => pushEntry(k, v));
-
-  // 2. Trace metadata (agent/model/skills/sandbox summary)
   Object.entries(trace?.metadata || {}).forEach(([k, v]) => pushEntry(k, v));
 
-  // 3. Structural execution context (always available even for legacy spans)
   pushEntry("span.type", span.span_type);
   pushEntry("span.status", span.status);
-  pushEntry("span.started_at", formatTime(span.started_at));
-  pushEntry("span.ended_at", formatTime(span.ended_at));
+  pushEntry("span.started_at", formatTime(span.started_at, dateLocale));
+  pushEntry("span.ended_at", formatTime(span.ended_at, dateLocale));
   if (span.parent_span_id) pushEntry("span.parent_id", span.parent_span_id);
   if (trace?.id) pushEntry("trace.id", trace.id);
   if (trace?.harness_type) pushEntry("harness.type", trace.harness_type);
@@ -375,6 +373,7 @@ function AttributesGridCard({
 }
 
 export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
+  const { tr } = useI18n();
   const [traces, setTraces] = useState<any[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -475,7 +474,7 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
     const startMs = new Date(selectedDetail.trace.started_at).getTime();
     const totalMs = Math.max(
       selectedDetail.trace.latency_ms || 0,
-      ...flatSpans.map((s) => (s.latency_ms || 0)),
+      ...flatSpans.map((s) => s.latency_ms || 0),
       100,
     );
     return { startMs, totalMs };
@@ -493,10 +492,13 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-zinc-100 flex items-center gap-2">
-            <Activity className="w-5 h-5 text-indigo-400" /> Trace 链式观测台
+            <Activity className="w-5 h-5 text-indigo-400" /> {tr("Trace 链式观测台", "Trace Explorer")}
           </h2>
           <p className="text-xs text-zinc-400 mt-0.5">
-            类 Langfuse 调用链树形视图 · 时间轴瀑布流 · Token 与精确成本透视
+            {tr(
+              "类 Langfuse 调用链树形视图 · 时间轴瀑布流 · Token 与精确成本透视",
+              "Langfuse-style call tree · Waterfall timeline · Token usage & cost attribution",
+            )}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -504,7 +506,7 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
             <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2.5" />
             <input
               className="bg-zinc-900 border border-zinc-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-zinc-100 w-52 focus:outline-none focus:border-indigo-500"
-              placeholder="搜索 Trace 名称 / 输入..."
+              placeholder={tr("搜索 Trace 名称 / 输入...", "Search trace name or input...")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -514,21 +516,21 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
           >
-            <option value="">全部状态</option>
-            <option value="ok">成功 (ok)</option>
-            <option value="error">异常 (error)</option>
+            <option value="">{tr("全部状态", "All Statuses")}</option>
+            <option value="ok">{tr("成功 (ok)", "Success (ok)")}</option>
+            <option value="error">{tr("异常 (error)", "Error (error)")}</option>
           </select>
           <button
             onClick={openCompareModal}
             className="flex items-center gap-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-xs px-3 py-1.5 rounded-lg text-indigo-300"
           >
-            <GitCompare className="w-3.5 h-3.5" /> 版本对比
+            <GitCompare className="w-3.5 h-3.5" /> {tr("版本对比", "Compare Versions")}
           </button>
           <button
             onClick={loadTraces}
             className="flex items-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs px-3 py-1.5 rounded-lg text-zinc-200"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> 刷新
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> {tr("刷新", "Refresh")}
           </button>
         </div>
       </div>
@@ -539,7 +541,7 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
         <div className="col-span-12 lg:col-span-3 bg-zinc-900/60 border border-zinc-800/80 rounded-2xl flex flex-col min-h-0 overflow-hidden">
           <div className="px-3.5 py-2.5 border-b border-zinc-800/80 text-[11px] font-medium text-zinc-400 flex justify-between">
             <span>TRACES ({filteredTraces.length})</span>
-            <span>最新优先</span>
+            <span>{tr("最新优先", "Newest first")}</span>
           </div>
           <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60">
             {filteredTraces.map((t) => {
@@ -565,7 +567,9 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
                   </div>
                   <div className="text-[11px] text-zinc-400 truncate mt-1">{t.input_preview || "(empty)"}</div>
                   <div className="flex items-center gap-2 mt-2 text-[10px] text-zinc-500 font-mono">
-                    <span>{t.total_input_tokens}→{t.total_output_tokens} tok</span>
+                    <span>
+                      {t.total_input_tokens}→{t.total_output_tokens} tok
+                    </span>
                     <span>·</span>
                     <span className="text-emerald-400/90">${Number(t.total_cost_usd || 0).toFixed(6)}</span>
                   </div>
@@ -573,7 +577,9 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
               );
             })}
             {filteredTraces.length === 0 && (
-              <div className="p-8 text-center text-xs text-zinc-500">暂无 Trace，去「对话工作台」发一条消息即可生成。</div>
+              <div className="p-8 text-center text-xs text-zinc-500">
+                {tr("暂无 Trace，去「对话工作台」发一条消息即可生成。", "No traces yet. Send a message in Chat Workbench to generate one.")}
+              </div>
             )}
           </div>
         </div>
@@ -590,7 +596,9 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
                   </span>
                 </div>
                 <div className="flex items-center gap-3 mt-1.5 text-[11px] text-zinc-400 font-mono">
-                  <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {selectedDetail.trace.latency_ms ?? 0}ms</span>
+                  <span className="flex items-center gap-1">
+                    <Clock className="w-3 h-3" /> {selectedDetail.trace.latency_ms ?? 0}ms
+                  </span>
                   <span>{selectedDetail.trace.total_input_tokens + selectedDetail.trace.total_output_tokens} tok</span>
                   <span className="text-emerald-400">${Number(selectedDetail.trace.total_cost_usd || 0).toFixed(6)}</span>
                 </div>
@@ -660,12 +668,14 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
                   );
                 })}
                 {flatSpans.length === 0 && (
-                  <div className="text-xs text-zinc-500 text-center py-8">该 Trace 暂无 Span 节点</div>
+                  <div className="text-xs text-zinc-500 text-center py-8">{tr("该 Trace 暂无 Span 节点", "No spans in this trace")}</div>
                 )}
               </div>
             </>
           ) : (
-            <div className="flex-1 flex items-center justify-center text-xs text-zinc-500">选择左侧 Trace 查看调用链</div>
+            <div className="flex-1 flex items-center justify-center text-xs text-zinc-500">
+              {tr("选择左侧 Trace 查看调用链", "Select a trace on the left to inspect its call chain")}
+            </div>
           )}
         </div>
 
@@ -677,9 +687,7 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
               <div className="px-4 py-3 border-b border-zinc-800/80 bg-zinc-950/40 flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-white truncate">{selectedSpan.name}</div>
-                  <div className="text-[10px] font-mono text-zinc-500 mt-0.5">
-                    span_id: {selectedSpan.id}
-                  </div>
+                  <div className="text-[10px] font-mono text-zinc-500 mt-0.5">span_id: {selectedSpan.id}</div>
                 </div>
                 <div className="flex bg-zinc-900 border border-zinc-800 rounded-lg p-0.5 text-[11px]">
                   <button
@@ -704,7 +712,7 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
               {/* Metrics Strip */}
               <div className="grid grid-cols-4 gap-2 px-4 py-2.5 border-b border-zinc-800/60 bg-zinc-950/20 text-[11px]">
                 <div className="bg-zinc-950/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5">
-                  <div className="text-zinc-500 text-[10px]">延迟</div>
+                  <div className="text-zinc-500 text-[10px]">{tr("延迟", "Latency")}</div>
                   <div className="font-mono text-zinc-100 font-medium">{selectedSpan.latency_ms ?? 0} ms</div>
                 </div>
                 <div className="bg-zinc-950/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5">
@@ -714,11 +722,13 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
                   </div>
                 </div>
                 <div className="bg-zinc-950/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5">
-                  <div className="text-zinc-500 text-[10px] flex items-center gap-1"><Coins className="w-2.5 h-2.5" /> 费用</div>
+                  <div className="text-zinc-500 text-[10px] flex items-center gap-1">
+                    <Coins className="w-2.5 h-2.5" /> {tr("费用", "Cost")}
+                  </div>
                   <div className="font-mono text-emerald-400 font-medium">${Number(selectedSpan.cost_usd || 0).toFixed(6)}</div>
                 </div>
                 <div className="bg-zinc-950/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5">
-                  <div className="text-zinc-500 text-[10px]">模型 / 类型</div>
+                  <div className="text-zinc-500 text-[10px]">{tr("模型 / 类型", "Model / Type")}</div>
                   <div className="font-mono text-indigo-300 font-medium truncate">
                     {selectedSpan.model_name || selectedSpan.span_type}
                   </div>
@@ -732,7 +742,10 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
                     onClick={loadOffloadedPayload}
                     className="w-full text-xs bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-300 py-2 rounded-xl"
                   >
-                    该 Span Payload 超过 64KB 已卸载至对象存储，点击加载完整内容
+                    {tr(
+                      "该 Span Payload 超过 64KB 已卸载至对象存储，点击加载完整内容",
+                      "Payload exceeded 64KB and was offloaded to object storage — click to load full content",
+                    )}
                   </button>
                 )}
 
@@ -743,7 +756,7 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
                       payload={offloadedData?.input ?? selectedSpan.input_payload}
                       accent="text-sky-400"
                       fallbackText={!selectedSpan.parent_span_id ? selectedDetail?.trace?.input_preview : null}
-                      fallbackLabel="来自 Trace 输入摘要"
+                      fallbackLabel={tr("来自 Trace 输入摘要", "From Trace input preview")}
                     />
                     <FormattedPayloadCard
                       title="Output"
@@ -775,7 +788,9 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
               </div>
             </>
           ) : (
-            <div className="flex-1 flex items-center justify-center text-xs text-zinc-500">点击中间调用链任意节点查看详细 I/O 与指标</div>
+            <div className="flex-1 flex items-center justify-center text-xs text-zinc-500">
+              {tr("点击中间调用链任意节点查看详细 I/O 与指标", "Select any span in the call tree to inspect I/O and metrics")}
+            </div>
           )}
         </div>
       </div>
@@ -783,46 +798,55 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
       {/* Version Compare Modal */}
       <Modal
         open={showCompare}
-        title="Agent 版本性能与成本对比 (v1 vs v2)"
-        subtitle="基于历史 Trace 自动聚合对比两个不可变发布版本的延迟、Token 与单次均价"
+        title={tr("Agent 版本性能与成本对比 (v1 vs v2)", "Agent Version Comparison (v1 vs v2)")}
+        subtitle={tr(
+          "基于历史 Trace 自动聚合对比两个不可变发布版本的延迟、Token 与单次均价",
+          "Compare latency, token volume, and average cost per run across two immutable releases",
+        )}
         maxWidth="max-w-2xl"
         onClose={() => setShowCompare(false)}
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">选择 Agent</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("选择 Agent", "Select Agent")}</label>
               <select
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white"
                 value={cmpAgentId}
                 onChange={(e) => handleCompareAgentChange(e.target.value)}
               >
                 {cmpAgents.map((a) => (
-                  <option key={a.id} value={a.id}>{a.name}</option>
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">基准版本 A</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("基准版本 A", "Baseline Version A")}</label>
               <select
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white"
                 value={cmpV1}
                 onChange={(e) => setCmpV1(e.target.value)}
               >
                 {cmpVersions.map((v) => (
-                  <option key={v.id} value={v.id}>#{v.version_number} ({v.version_label})</option>
+                  <option key={v.id} value={v.id}>
+                    #{v.version_number} ({v.version_label})
+                  </option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">对比版本 B</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("对比版本 B", "Target Version B")}</label>
               <select
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white"
                 value={cmpV2}
                 onChange={(e) => setCmpV2(e.target.value)}
               >
                 {cmpVersions.map((v) => (
-                  <option key={v.id} value={v.id}>#{v.version_number} ({v.version_label})</option>
+                  <option key={v.id} value={v.id}>
+                    #{v.version_number} ({v.version_label})
+                  </option>
                 ))}
               </select>
             </div>
@@ -834,22 +858,38 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
               onClick={runCompare}
               className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-medium px-4 py-2 rounded-xl"
             >
-              开始对比
+              {tr("开始对比", "Compare")}
             </button>
           </div>
 
           {cmpResult && (
             <div className="grid grid-cols-2 gap-4 pt-2">
-              {([
-                { label: "版本 A", data: cmpResult.v1, accent: "border-indigo-500/40" },
-                { label: "版本 B", data: cmpResult.v2, accent: "border-emerald-500/40" },
-              ] as const).map((side) => (
+              {(
+                [
+                  { label: tr("版本 A", "Version A"), data: cmpResult.v1, accent: "border-indigo-500/40" },
+                  { label: tr("版本 B", "Version B"), data: cmpResult.v2, accent: "border-emerald-500/40" },
+                ] as const
+              ).map((side) => (
                 <div key={side.label} className={`bg-zinc-950 border ${side.accent} rounded-xl p-4 space-y-2 text-xs`}>
                   <div className="font-semibold text-white">{side.label}</div>
-                  <div className="flex justify-between text-zinc-400"><span>总运行次数</span><span className="font-mono text-white">{side.data.runs}</span></div>
-                  <div className="flex justify-between text-zinc-400"><span>平均延迟</span><span className="font-mono text-white">{side.data.avg_latency_ms} ms</span></div>
-                  <div className="flex justify-between text-zinc-400"><span>单次平均费用</span><span className="font-mono text-emerald-400">${side.data.avg_cost_usd}</span></div>
-                  <div className="flex justify-between text-zinc-400"><span>累计 Tokens</span><span className="font-mono text-indigo-300">{side.data.total_input_tokens} / {side.data.total_output_tokens}</span></div>
+                  <div className="flex justify-between text-zinc-400">
+                    <span>{tr("总运行次数", "Total Runs")}</span>
+                    <span className="font-mono text-white">{side.data.runs}</span>
+                  </div>
+                  <div className="flex justify-between text-zinc-400">
+                    <span>{tr("平均延迟", "Avg Latency")}</span>
+                    <span className="font-mono text-white">{side.data.avg_latency_ms} ms</span>
+                  </div>
+                  <div className="flex justify-between text-zinc-400">
+                    <span>{tr("单次平均费用", "Avg Cost / Run")}</span>
+                    <span className="font-mono text-emerald-400">${side.data.avg_cost_usd}</span>
+                  </div>
+                  <div className="flex justify-between text-zinc-400">
+                    <span>{tr("累计 Tokens", "Total Tokens")}</span>
+                    <span className="font-mono text-indigo-300">
+                      {side.data.total_input_tokens} / {side.data.total_output_tokens}
+                    </span>
+                  </div>
                 </div>
               ))}
             </div>

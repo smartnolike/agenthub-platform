@@ -29,9 +29,11 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { apiFetch, getAuth } from "../../lib/api";
+import { apiFetch, apiRawFetch } from "../../lib/api";
+import { useI18n } from "../../lib/i18n";
 
 function MarkdownMessage({ content }: { content: string }) {
+  const { tr } = useI18n();
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   return (
@@ -90,7 +92,7 @@ function MarkdownMessage({ content }: { content: string }) {
                     className="inline-flex items-center gap-1 hover:text-white transition"
                   >
                     {isCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                    {isCopied ? "已复制" : "复制"}
+                    {isCopied ? tr("已复制", "Copied") : tr("复制", "Copy")}
                   </button>
                 </div>
                 <pre className="p-3 overflow-x-auto text-xs font-mono text-zinc-200 leading-relaxed">
@@ -178,7 +180,11 @@ function isStepError(output: any): boolean {
   );
 }
 
-function summarizeSteps(steps: any[], isStreaming?: boolean): StepSummary[] {
+function summarizeSteps(
+  steps: any[],
+  tr: (zhText: string, enText: string) => string,
+  isStreaming?: boolean,
+): StepSummary[] {
   const result: StepSummary[] = [];
   const bySpanId = new Map<string, StepSummary>();
 
@@ -187,10 +193,14 @@ function summarizeSteps(steps: any[], isStreaming?: boolean): StepSummary[] {
     if (st.type === "approval.resolved") {
       const decisions = Array.isArray(st.decisions) ? st.decisions : [];
       const actions = Array.isArray(st.action_requests) ? st.action_requests : [];
-      const label = actions.map((a: any) => a.name).join(", ") || "工具审批";
+      const label = actions.map((a: any) => a.name).join(", ") || tr("工具审批", "Tool Approval");
       const allRejected = decisions.length > 0 && decisions.every((d: any) => d.type === "reject");
       const anyEdited = decisions.some((d: any) => d.type === "edit");
-      const tag = allRejected ? "已拒绝" : anyEdited ? "已修改并批准" : "已批准";
+      const tag = allRejected
+        ? tr("已拒绝", "Rejected")
+        : anyEdited
+          ? tr("已修改并批准", "Edited & Approved")
+          : tr("已批准", "Approved");
       result.push({
         key: `approval-${i}`,
         kind: "approval",
@@ -253,15 +263,13 @@ function formatBytes(bytes: number): string {
 }
 
 function ArtifactCard({ item }: { item: ArtifactItem }) {
+  const { tr } = useI18n();
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const isImage = item.mime_type?.startsWith("image/");
 
   async function fetchBlob(): Promise<Blob> {
-    const { token, tenantId } = getAuth();
-    const resp = await fetch(item.download_url, {
-      headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": tenantId },
-    });
+    const resp = await apiRawFetch(item.download_url);
     if (!resp.ok) throw new Error(`Download failed (${resp.status})`);
     return resp.blob();
   }
@@ -318,7 +326,7 @@ function ArtifactCard({ item }: { item: ArtifactItem }) {
               onClick={handleTogglePreview}
               className="text-[11px] px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition"
             >
-              {previewUrl ? "收起" : "预览"}
+              {previewUrl ? tr("收起", "Hide") : tr("预览", "Preview")}
             </button>
           )}
           <button
@@ -327,7 +335,7 @@ function ArtifactCard({ item }: { item: ArtifactItem }) {
             onClick={handleDownload}
             className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium transition"
           >
-            <Download className="w-3 h-3" /> 下载
+            <Download className="w-3 h-3" /> {tr("下载", "Download")}
           </button>
         </div>
       </div>
@@ -351,6 +359,7 @@ function ApprovalRequestCard({
   submitting: boolean;
   onSubmit: (decisions: ApprovalDecision[]) => void;
 }) {
+  const { tr } = useI18n();
   const actions = approval.action_requests || [];
   const [modes, setModes] = useState<("approve" | "edit" | "reject")[]>(() => actions.map(() => "approve"));
   const [editedArgsText, setEditedArgsText] = useState<string[]>(() =>
@@ -383,10 +392,15 @@ function ApprovalRequestCard({
         try {
           parsed = JSON.parse(editedArgsText[i] || "{}");
           if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-            throw new Error("参数必须是 JSON 对象");
+            throw new Error(tr("参数必须是 JSON 对象", "Arguments must be a JSON object"));
           }
         } catch (err: any) {
-          setLocalError(`工具「${actions[i].name}」修改后的参数不是合法 JSON：${err.message}`);
+          setLocalError(
+            tr(
+              `工具「${actions[i].name}」修改后的参数不是合法 JSON：${err.message}`,
+              `Edited arguments for "${actions[i].name}" are not valid JSON: ${err.message}`,
+            ),
+          );
           return;
         }
         decisions.push({
@@ -403,9 +417,9 @@ function ApprovalRequestCard({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-amber-300 text-xs font-semibold">
           <ShieldAlert className="w-4 h-4 shrink-0" />
-          <span>工具执行需要人工审批后继续</span>
+          <span>{tr("工具执行需要人工审批后继续", "Human Approval Required to Continue")}</span>
           <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/30 font-mono">
-            {actions.length} 项待审批
+            {tr(`${actions.length} 项待审批`, `${actions.length} pending`)}
           </span>
         </div>
         <span className="text-[10px] font-mono text-zinc-400">LangGraph HITL Interrupt</span>
@@ -440,7 +454,7 @@ function ApprovalRequestCard({
                           : "text-zinc-400 hover:text-zinc-200"
                       }`}
                     >
-                      <Check className="w-3 h-3" /> 批准
+                      <Check className="w-3 h-3" /> {tr("批准", "Approve")}
                     </button>
                   )}
                   {allowed.includes("edit") && (
@@ -454,7 +468,7 @@ function ApprovalRequestCard({
                           : "text-zinc-400 hover:text-zinc-200"
                       }`}
                     >
-                      <Pencil className="w-3 h-3" /> 修改参数
+                      <Pencil className="w-3 h-3" /> {tr("修改参数", "Edit Args")}
                     </button>
                   )}
                   {allowed.includes("reject") && (
@@ -468,7 +482,7 @@ function ApprovalRequestCard({
                           : "text-zinc-400 hover:text-zinc-200"
                       }`}
                     >
-                      <X className="w-3 h-3" /> 拒绝
+                      <X className="w-3 h-3" /> {tr("拒绝", "Reject")}
                     </button>
                   )}
                 </div>
@@ -476,7 +490,9 @@ function ApprovalRequestCard({
 
               {mode === "edit" ? (
                 <div className="space-y-1">
-                  <div className="text-[10px] text-indigo-300">编辑工具入参（JSON 对象）：</div>
+                  <div className="text-[10px] text-indigo-300">
+                    {tr("编辑工具入参（JSON 对象）：", "Edit tool arguments (JSON object):")}
+                  </div>
                   <textarea
                     rows={4}
                     className="w-full bg-zinc-900 border border-indigo-500/40 rounded-lg p-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-indigo-400"
@@ -496,7 +512,7 @@ function ApprovalRequestCard({
                 <input
                   type="text"
                   className="w-full bg-zinc-900 border border-rose-500/40 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-rose-400"
-                  placeholder="可选：填写拒绝理由（将反馈给模型，避免重复尝试）"
+                  placeholder={tr("可选：填写拒绝理由（将反馈给模型，避免重复尝试）", "Optional: reason for rejection (fed back to the model)")}
                   value={rejectReasons[idx] || ""}
                   onChange={(e) =>
                     setRejectReasons((prev) => prev.map((r, i) => (i === idx ? e.target.value : r)))
@@ -515,7 +531,7 @@ function ApprovalRequestCard({
           onClick={() => buildAndSubmit("reject")}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-rose-950/70 text-rose-300 border border-rose-500/40 transition disabled:opacity-50"
         >
-          <X className="w-3.5 h-3.5" /> 全部拒绝
+          <X className="w-3.5 h-3.5" /> {tr("全部拒绝", "Reject All")}
         </button>
         <button
           type="button"
@@ -525,10 +541,10 @@ function ApprovalRequestCard({
         >
           {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
           {modes.every((m) => m === "approve")
-            ? "批准并继续执行"
+            ? tr("批准并继续执行", "Approve & Continue")
             : modes.every((m) => m === "reject")
-              ? "确认拒绝"
-              : "提交审批决策"}
+              ? tr("确认拒绝", "Confirm Rejection")
+              : tr("提交审批决策", "Submit Decisions")}
         </button>
       </div>
     </div>
@@ -542,6 +558,7 @@ interface ChatPanelProps {
 }
 
 export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPanelProps) {
+  const { tr } = useI18n();
   const [agents, setAgents] = useState<any[]>([]);
   const [models, setModels] = useState<any[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState(initialAgentId || "");
@@ -767,18 +784,15 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
       { id: asstMsgId, role: "assistant", content: "", steps: [], artifacts: [], streaming: true },
     ]);
 
-    const { token, tenantId: tid } = getAuth();
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
-      const resp = await fetch(`/api/v1/agents/${selectedAgentId}/runs/stream`, {
+      const resp = await apiRawFetch(`/api/v1/agents/${selectedAgentId}/runs/stream`, {
         method: "POST",
         signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          "X-Tenant-ID": tid,
         },
         body: JSON.stringify({
           thread_id: activeThreadId,
@@ -798,17 +812,22 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
       await loadSidebar();
     } catch (e: any) {
       if (e?.name === "AbortError") {
+        const stoppedNote = tr("*(已手动停止生成)*", "*(Generation stopped by user)*");
         setMessages((prev) =>
           prev.map((m) =>
             m.id === asstMsgId
-              ? { ...m, content: m.content ? `${m.content}\n\n*(已手动停止生成)*` : "*(已手动停止生成)*", streaming: false }
+              ? { ...m, content: m.content ? `${m.content}\n\n${stoppedNote}` : stoppedNote, streaming: false }
               : m,
           ),
         );
       } else {
         setError(e.message);
         setMessages((prev) =>
-          prev.map((m) => (m.id === asstMsgId ? { ...m, content: `请求失败: ${e.message}`, streaming: false } : m)),
+          prev.map((m) =>
+            m.id === asstMsgId
+              ? { ...m, content: tr(`请求失败: ${e.message}`, `Request failed: ${e.message}`), streaming: false }
+              : m,
+          ),
         );
       }
     } finally {
@@ -867,18 +886,15 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
       ]);
     }
 
-    const { token, tenantId: tid } = getAuth();
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
-      const resp = await fetch(`/api/v1/runs/${currentApproval.run_id}/resume`, {
+      const resp = await apiRawFetch(`/api/v1/runs/${currentApproval.run_id}/resume`, {
         method: "POST",
         signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          "X-Tenant-ID": tid,
         },
         body: JSON.stringify({ decisions }),
       });
@@ -892,10 +908,11 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
       await loadSidebar();
     } catch (e: any) {
       if (e?.name === "AbortError") {
+        const stoppedNote = tr("*(已手动停止生成)*", "*(Generation stopped by user)*");
         setMessages((prev) =>
           prev.map((m) =>
             m.id === targetMsgId
-              ? { ...m, content: m.content ? `${m.content}\n\n*(已手动停止生成)*` : "*(已手动停止生成)*", streaming: false }
+              ? { ...m, content: m.content ? `${m.content}\n\n${stoppedNote}` : stoppedNote, streaming: false }
               : m,
           ),
         );
@@ -922,11 +939,11 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
           onClick={startNewChat}
           className="w-full flex items-center justify-center gap-1.5 bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-semibold py-2 rounded-xl mb-4 transition shadow-sm"
         >
-          <Plus className="w-4 h-4" /> 新建对话
+          <Plus className="w-4 h-4" /> {tr("新建对话", "New Chat")}
         </button>
 
         <div className="text-[10px] font-semibold uppercase tracking-widest text-zinc-500 px-2 mb-2">
-          历史会话 ({threads.length})
+          {tr("历史会话", "Threads")} ({threads.length})
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-0.5">
@@ -942,19 +959,19 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
             >
               <div className="flex items-center gap-2 min-w-0">
                 <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-60" />
-                <span className="truncate">{t.title || "未命名对话"}</span>
+                <span className="truncate">{t.title || tr("未命名对话", "Untitled Chat")}</span>
               </div>
               <button
                 onClick={(e) => handleDeleteThread(e, t.id)}
                 className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-rose-400 p-0.5"
-                title="删除会话"
+                title={tr("删除会话", "Delete thread")}
               >
                 <Trash2 className="w-3 h-3" />
               </button>
             </div>
           ))}
           {threads.length === 0 && (
-            <div className="text-xs text-zinc-600 text-center py-10">暂无历史会话</div>
+            <div className="text-xs text-zinc-600 text-center py-10">{tr("暂无历史会话", "No conversations yet")}</div>
           )}
         </div>
       </div>
@@ -972,7 +989,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
               value={selectedAgentId}
               onChange={(e) => setSelectedAgentId(e.target.value)}
             >
-              {agents.length === 0 && <option value="">请先在 Agent Hub 创建 Agent</option>}
+              {agents.length === 0 && <option value="">{tr("请先在 Agent Hub 创建 Agent", "Create an Agent in Agent Hub first")}</option>}
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name} ({a.harness_type})
@@ -987,14 +1004,14 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            <span className="text-zinc-500">版本:</span>
+            <span className="text-zinc-500">{tr("版本:", "Version:")}</span>
             <select
               className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1 text-xs text-zinc-200"
               value={runMode}
               onChange={(e) => setRunMode(e.target.value as "published" | "draft")}
             >
-              <option value="published">线上发布版 (published)</option>
-              <option value="draft">草稿调试态 (draft)</option>
+              <option value="published">{tr("线上发布版 (published)", "Published (published)")}</option>
+              <option value="draft">{tr("草稿调试态 (draft)", "Draft Debug (draft)")}</option>
             </select>
           </div>
         </div>
@@ -1014,10 +1031,15 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
               </div>
               <div className="space-y-1">
                 <div className="text-base font-semibold text-zinc-100">
-                  {currentAgent ? `与「${currentAgent.name}」开始对话` : "请选择或先创建一个 Agent"}
+                  {currentAgent
+                    ? tr(`与「${currentAgent.name}」开始对话`, `Start chatting with "${currentAgent.name}"`)
+                    : tr("请选择或先创建一个 Agent", "Select or create an Agent first")}
                 </div>
                 <p className="text-xs max-w-md text-zinc-400 leading-relaxed">
-                  下方可随时临时切换逻辑模型或调整思考深度（Thinking Effort），每条回复均可一键直达 Langfuse 风格链式 Trace 瀑布流。
+                  {tr(
+                    "下方可随时临时切换逻辑模型或调整思考深度（Thinking Effort），每条回复均可一键直达 Langfuse 风格链式 Trace 瀑布流。",
+                    "Override models or adjust Thinking Effort anytime below. Jump directly to the Langfuse-style Trace waterfall from any response.",
+                  )}
                 </p>
               </div>
             </div>
@@ -1037,7 +1059,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
 
                   <div className={`max-w-[82%] space-y-2 ${isUser ? "items-end" : "items-start"}`}>
                     {!isUser && msg.steps && msg.steps.length > 0 && (() => {
-                      const items = summarizeSteps(msg.steps, msg.streaming);
+                      const items = summarizeSteps(msg.steps, tr, msg.streaming);
                       const runningStep = items.find((it) => it.status === "running");
                       const isExpanded = stepsOpen || Boolean(runningStep);
                       return (
@@ -1054,8 +1076,8 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                               )}
                               <span className="truncate">
                                 {runningStep
-                                  ? `正在调用 ${runningStep.name}...`
-                                  : `已调用 ${items.length} 个工具 / Skill`}
+                                  ? tr(`正在调用 ${runningStep.name}...`, `Calling ${runningStep.name}...`)
+                                  : tr(`已调用 ${items.length} 个工具 / Skill`, `Invoked ${items.length} tool(s) / skill(s)`)}
                               </span>
                             </span>
                             {isExpanded ? (
@@ -1113,9 +1135,11 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                       ) : msg.content ? (
                         <MarkdownMessage content={msg.content} />
                       ) : msg.streaming ? (
-                        <span className="text-zinc-400">思考中...</span>
+                        <span className="text-zinc-400">{tr("思考中...", "Thinking...")}</span>
                       ) : pendingApproval ? (
-                        <span className="text-amber-300/90 text-xs">已暂停，等待下方人工审批确认后继续执行...</span>
+                        <span className="text-amber-300/90 text-xs">
+                          {tr("已暂停，等待下方人工审批确认后继续执行...", "Paused — awaiting your approval below to resume...")}
+                        </span>
                       ) : null}
                       {msg.streaming && <span className="inline-block w-1.5 h-4 ml-1 bg-indigo-400 animate-pulse align-middle" />}
                     </div>
@@ -1142,7 +1166,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                             onClick={() => onInspectTrace(msg.trace_id!)}
                             className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300 font-medium"
                           >
-                            <Activity className="w-3 h-3" /> 链式 Trace
+                            <Activity className="w-3 h-3" /> {tr("链式 Trace", "Inspect Trace")}
                           </button>
                         )}
                       </div>
@@ -1177,8 +1201,8 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
               className="w-full bg-transparent px-2 py-1 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none resize-none disabled:opacity-50"
               placeholder={
                 pendingApproval
-                  ? "请先完成上方工具执行的人工审批后再继续对话..."
-                  : "输入消息...（Enter 发送，Shift + Enter 换行）"
+                  ? tr("请先完成上方工具执行的人工审批后再继续对话...", "Complete the tool approval above before sending a new message...")
+                  : tr("输入消息...（Enter 发送，Shift + Enter 换行）", "Type a message... (Enter to send, Shift + Enter for newline)")
               }
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -1200,9 +1224,9 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                     className="bg-transparent focus:outline-none text-zinc-200 max-w-[160px]"
                     value={modelOverride}
                     onChange={(e) => setModelOverride(e.target.value)}
-                    title="临时覆盖本次对话使用的模型"
+                    title={tr("临时覆盖本次对话使用的模型", "Override the model for this turn")}
                   >
-                    <option value="">Agent 默认模型</option>
+                    <option value="">{tr("Agent 默认模型", "Agent Default Model")}</option>
                     {models.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.display_name} ({m.alias})
@@ -1214,7 +1238,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                 {/* Thinking / Reasoning Effort Pill */}
                 <div className="inline-flex items-center gap-1 bg-zinc-950 border border-zinc-800 rounded-lg p-0.5 text-[11px]">
                   <span className="inline-flex items-center gap-1 px-1.5 text-zinc-400">
-                    <Brain className="w-3 h-3 text-violet-400" /> 思考
+                    <Brain className="w-3 h-3 text-violet-400" /> {tr("思考", "Think")}
                   </span>
                   {(["off", "low", "medium", "high"] as const).map((lvl) => (
                     <button
@@ -1239,7 +1263,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                   onClick={handleStop}
                   className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
                 >
-                  <Square className="w-3 h-3 fill-current" /> 停止生成
+                  <Square className="w-3 h-3 fill-current" /> {tr("停止生成", "Stop")}
                 </button>
               ) : (
                 <button
@@ -1247,7 +1271,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                   onClick={handleSend}
                   className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
                 >
-                  <Send className="w-3.5 h-3.5" /> 发送
+                  <Send className="w-3.5 h-3.5" /> {tr("发送", "Send")}
                 </button>
               )}
             </div>

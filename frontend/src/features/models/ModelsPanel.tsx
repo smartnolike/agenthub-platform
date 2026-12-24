@@ -4,6 +4,7 @@ import { ConfirmModal } from "../../components/ConfirmModal";
 import { Modal } from "../../components/Modal";
 import { Toast } from "../../components/Toast";
 import { apiFetch } from "../../lib/api";
+import { useI18n } from "../../lib/i18n";
 import { sortSecretsByPreferredCategory } from "../../lib/secrets";
 
 interface ModelsPanelProps {
@@ -12,6 +13,7 @@ interface ModelsPanelProps {
 }
 
 export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
+  const { tr } = useI18n();
   const [providers, setProviders] = useState<any[]>([]);
   const [models, setModels] = useState<any[]>([]);
   const [secrets, setSecrets] = useState<any[]>([]);
@@ -159,7 +161,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
       setSName("");
       setSApiKey("");
       setSDesc("");
-      setNotice("加密凭据已存入 Vault（模型密钥分类 · AES-256-GCM）");
+      setNotice(tr("加密凭据已存入 Vault（模型密钥分类 · AES-256-GCM）", "Secret encrypted and saved to Vault (LLM Key · AES-256-GCM)"));
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -206,13 +208,13 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
-        setNotice(`Model Provider「${pName.trim()}」已更新`);
+        setNotice(tr(`Model Provider「${pName.trim()}」已更新`, `Model Provider "${pName.trim()}" updated`));
       } else {
         await apiFetch("/models/providers", {
           method: "POST",
           body: JSON.stringify({ scope: pScope, ...payload }),
         });
-        setNotice("Model Provider 创建成功");
+        setNotice(tr("Model Provider 创建成功", "Model Provider created"));
       }
       setShowProviderModal(false);
       setEditingProvider(null);
@@ -245,13 +247,13 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
-        setNotice(`逻辑模型「${payload.display_name}」已更新`);
+        setNotice(tr(`逻辑模型「${payload.display_name}」已更新`, `Model config "${payload.display_name}" updated`));
       } else {
         await apiFetch("/models/configs", {
           method: "POST",
           body: JSON.stringify({ scope: mScope, ...payload }),
         });
-        setNotice("逻辑模型配置创建成功");
+        setNotice(tr("逻辑模型配置创建成功", "Model config created"));
       }
       setShowModelModal(false);
       setEditingModel(null);
@@ -272,10 +274,10 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
     try {
       if (kind === "provider") {
         await apiFetch(`/models/providers/${item.id}`, { method: "DELETE" });
-        setNotice(`Provider「${item.name}」已删除`);
+        setNotice(tr(`Provider「${item.name}」已删除`, `Provider "${item.name}" deleted`));
       } else {
         await apiFetch(`/models/configs/${item.id}`, { method: "DELETE" });
-        setNotice(`模型「${item.display_name}」已删除`);
+        setNotice(tr(`模型「${item.display_name}」已删除`, `Model "${item.display_name}" deleted`));
       }
       await loadAll();
     } catch (err: any) {
@@ -284,14 +286,14 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
   }
 
   async function handleTestProvider(providerId: string) {
-    setTestStatus((prev) => ({ ...prev, [providerId]: { ok: true, msg: "测试中..." } }));
+    setTestStatus((prev) => ({ ...prev, [providerId]: { ok: true, msg: tr("测试中...", "Testing...") } }));
     try {
       const res = await apiFetch(`/models/providers/${providerId}/test`, { method: "POST" });
       setTestStatus((prev) => ({
         ...prev,
         [providerId]: {
           ok: Boolean(res.ok),
-          msg: res.ok ? "连通正常" : res.error || "连通失败",
+          msg: res.ok ? tr("连通正常", "Connected") : res.error || tr("连通失败", "Connection failed"),
         },
       }));
     } catch (err: any) {
@@ -303,9 +305,12 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold text-white">模型网关（Model Gateway）</h2>
+          <h2 className="text-xl font-semibold text-white">{tr("模型网关（Model Gateway）", "Model Gateway")}</h2>
           <p className="text-xs text-zinc-400 mt-0.5">
-            统一管理可扩展 Provider 连接、加密凭据、逻辑模型别名与 Token 计费单价
+            {tr(
+              "统一管理可扩展 Provider 连接、加密凭据、逻辑模型别名与 Token 计费单价",
+              "Manage extensible LLM providers, Vault credentials, logical model aliases, and token pricing",
+            )}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -313,20 +318,20 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
             onClick={() => setShowSecretModal(true)}
             className="flex items-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium px-3 py-2 rounded-lg"
           >
-            <KeyRound className="w-3.5 h-3.5 text-amber-400" /> 新建凭据 ({secrets.length})
+            <KeyRound className="w-3.5 h-3.5 text-amber-400" /> {tr("新建凭据", "New Secret")} ({secrets.length})
           </button>
           <button
             onClick={openCreateProvider}
             className="flex items-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium px-3 py-2 rounded-lg"
           >
-            <Plug className="w-3.5 h-3.5 text-emerald-400" /> 新建 Provider
+            <Plug className="w-3.5 h-3.5 text-emerald-400" /> {tr("新建 Provider", "New Provider")}
           </button>
           <button
             onClick={openCreateModel}
             disabled={providers.length === 0}
             className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-medium px-3.5 py-2 rounded-lg"
           >
-            <Plus className="w-3.5 h-3.5" /> 新建 Model Config
+            <Plus className="w-3.5 h-3.5" /> {tr("新建 Model Config", "New Model Config")}
           </button>
         </div>
       </div>
@@ -337,7 +342,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
       {/* Providers Section */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium text-zinc-300 flex items-center gap-2">
-          <Plug className="w-4 h-4 text-emerald-400" /> 提供商连接（Providers）
+          <Plug className="w-4 h-4 text-emerald-400" /> {tr("提供商连接（Providers）", "Model Providers")}
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {providers.map((p) => {
@@ -353,14 +358,14 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
                         <button
                           onClick={() => openEditProvider(p)}
                           className="text-zinc-400 hover:text-indigo-300 p-1 rounded"
-                          title="编辑 Provider"
+                          title={tr("编辑 Provider", "Edit Provider")}
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
                         <button
                           onClick={() => setConfirmDelete({ kind: "provider", item: p })}
                           className="text-zinc-500 hover:text-rose-400 p-1 rounded"
-                          title="删除 Provider"
+                          title={tr("删除 Provider", "Delete Provider")}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -379,7 +384,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
                     onClick={() => handleTestProvider(p.id)}
                     className="flex items-center gap-1 text-[11px] text-zinc-300 hover:text-white bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 rounded-md"
                   >
-                    <RefreshCw className="w-3 h-3" /> 测试连通
+                    <RefreshCw className="w-3 h-3" /> {tr("测试连通", "Test Connection")}
                   </button>
                   {st && (
                     <span className={`flex items-center gap-1 text-[11px] ${st.ok ? "text-emerald-400" : "text-rose-400"}`}>
@@ -393,7 +398,10 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
           })}
           {providers.length === 0 && (
             <div className="col-span-full text-xs text-zinc-500 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-xl p-6 text-center">
-              还没有配置 Model Provider，点击右上角「新建 Provider」添加 OpenAI / Anthropic / Gemini 或私有化代理连接。
+              {tr(
+                "还没有配置 Model Provider，点击右上角「新建 Provider」添加 OpenAI / Anthropic / Gemini 或私有化代理连接。",
+                "No model providers configured yet. Click New Provider above to connect OpenAI, Anthropic, Gemini, Vertex AI, or a private gateway.",
+              )}
             </div>
           )}
         </div>
@@ -402,7 +410,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
       {/* Model Configs Section */}
       <div className="space-y-3">
         <h3 className="text-sm font-medium text-zinc-300 flex items-center gap-2">
-          <Cpu className="w-4 h-4 text-indigo-400" /> 当前租户生效逻辑模型（Resolved Models）
+          <Cpu className="w-4 h-4 text-indigo-400" /> {tr("当前租户生效逻辑模型（Resolved Models）", "Resolved Tenant Models")}
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {models.map((m) => (
@@ -416,14 +424,14 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
                       <button
                         onClick={() => openEditModel(m)}
                         className="text-zinc-400 hover:text-indigo-300 p-1 rounded"
-                        title="编辑模型配置"
+                        title={tr("编辑模型配置", "Edit model config")}
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                       <button
                         onClick={() => setConfirmDelete({ kind: "model", item: m })}
                         className="text-zinc-500 hover:text-rose-400 p-1 rounded"
-                        title="删除模型配置"
+                        title={tr("删除模型配置", "Delete model config")}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -435,45 +443,71 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
                 alias: <code className="bg-zinc-950 px-1.5 py-0.5 rounded">{m.alias}</code> → {m.model_id}
               </div>
               <div className="text-[11px] text-zinc-400">
-                上下文: {m.context_window?.toLocaleString()} · In ${m.input_price_per_1m}/1M · Out ${m.output_price_per_1m}/1M
+                {tr("上下文:", "Context:")} {m.context_window?.toLocaleString()} · In ${m.input_price_per_1m}/1M · Out $
+                {m.output_price_per_1m}/1M
               </div>
             </div>
           ))}
           {models.length === 0 && (
             <div className="col-span-full text-xs text-zinc-500 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-xl p-6 text-center">
-              暂无生效模型配置，创建 Provider 后点击「新建 Model Config」添加。
+              {tr(
+                "暂无生效模型配置，创建 Provider 后点击「新建 Model Config」添加。",
+                "No active model configs yet. Create a provider first, then click New Model Config.",
+              )}
             </div>
           )}
         </div>
       </div>
 
       {/* Modal: Create Secret */}
-      <Modal open={showSecretModal} title="新建加密凭据（Credential Vault）" subtitle="使用 AES-256-GCM 信封加密存储，创建后永不返回明文" onClose={() => setShowSecretModal(false)}>
+      <Modal
+        open={showSecretModal}
+        title={tr("新建加密凭据（Credential Vault）", "New Encrypted Secret (Vault)")}
+        subtitle={tr("使用 AES-256-GCM 信封加密存储，创建后永不返回明文", "Stored with AES-256-GCM envelope encryption; plaintext is never returned")}
+        onClose={() => setShowSecretModal(false)}
+      >
         <form onSubmit={handleCreateSecret} className="space-y-4">
           {isPlatformAdmin && (
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">作用域</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("作用域", "Scope")}</label>
               <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={sScope} onChange={(e) => setSScope(e.target.value)}>
-                <option value="tenant">当前租户私有 (tenant)</option>
-                <option value="global">平台全局共享 (global)</option>
+                <option value="tenant">{tr("当前租户私有 (tenant)", "Tenant Private (tenant)")}</option>
+                <option value="global">{tr("平台全局共享 (global)", "Global Shared (global)")}</option>
               </select>
             </div>
           )}
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">凭据名称</label>
-            <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="如 openai-prod-key" value={sName} onChange={(e) => setSName(e.target.value)} />
+            <label className="block text-xs text-zinc-400 mb-1">{tr("凭据名称", "Secret Name")}</label>
+            <input
+              required
+              className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+              placeholder={tr("如 openai-prod-key", "e.g. openai-prod-key")}
+              value={sName}
+              onChange={(e) => setSName(e.target.value)}
+            />
           </div>
           <div>
             <label className="block text-xs text-zinc-400 mb-1">API Key / Token</label>
-            <input required type="password" className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="sk-..." value={sApiKey} onChange={(e) => setSApiKey(e.target.value)} />
+            <input
+              required
+              type="password"
+              className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+              placeholder="sk-..."
+              value={sApiKey}
+              onChange={(e) => setSApiKey(e.target.value)}
+            />
           </div>
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">备注（可选）</label>
+            <label className="block text-xs text-zinc-400 mb-1">{tr("备注（可选）", "Description (Optional)")}</label>
             <input className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={sDesc} onChange={(e) => setSDesc(e.target.value)} />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShowSecretModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800 hover:bg-zinc-700">取消</button>
-            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">加密保存</button>
+            <button type="button" onClick={() => setShowSecretModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800 hover:bg-zinc-700">
+              {tr("取消", "Cancel")}
+            </button>
+            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">
+              {tr("加密保存", "Encrypt & Save")}
+            </button>
           </div>
         </form>
       </Modal>
@@ -481,31 +515,43 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
       {/* Modal: Create / Edit Provider */}
       <Modal
         open={showProviderModal}
-        title={editingProvider ? `编辑 Model Provider — ${editingProvider.name}` : "新建 Model Provider"}
-        subtitle="支持标准提供商或企业内部 OpenAI 兼容网关"
+        title={
+          editingProvider
+            ? tr(`编辑 Model Provider — ${editingProvider.name}`, `Edit Model Provider — ${editingProvider.name}`)
+            : tr("新建 Model Provider", "New Model Provider")
+        }
+        subtitle={tr("支持标准提供商或企业内部 OpenAI 兼容网关", "Supports official providers and enterprise OpenAI-compatible gateways")}
         onClose={() => setShowProviderModal(false)}
       >
         <form onSubmit={handleSaveProvider} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">连接名称</label>
-              <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="如 OpenAI / DeepSeek / 企业网关" value={pName} onChange={(e) => setPName(e.target.value)} />
+              <label className="block text-xs text-zinc-400 mb-1">{tr("连接名称", "Provider Name")}</label>
+              <input
+                required
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                placeholder={tr("如 OpenAI / DeepSeek / 企业网关", "e.g. OpenAI / DeepSeek / Internal Gateway")}
+                value={pName}
+                onChange={(e) => setPName(e.target.value)}
+              />
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">提供商适配器</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("提供商适配器", "Provider Adapter")}</label>
               <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={pType} onChange={(e) => setPType(e.target.value)}>
                 {providerTypes.map((t) => (
-                  <option key={t} value={t}>{t}</option>
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
                 ))}
               </select>
             </div>
           </div>
           {!editingProvider && isPlatformAdmin && (
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">作用域</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("作用域", "Scope")}</label>
               <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={pScope} onChange={(e) => setPScope(e.target.value)}>
-                <option value="tenant">当前租户私有 (tenant)</option>
-                <option value="global">平台全局共享 (global)</option>
+                <option value="tenant">{tr("当前租户私有 (tenant)", "Tenant Private (tenant)")}</option>
+                <option value="global">{tr("平台全局共享 (global)", "Global Shared (global)")}</option>
               </select>
             </div>
           )}
@@ -513,34 +559,61 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">GCP Project ID</label>
-                <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="my-gcp-project-id" value={pGcpProject} onChange={(e) => setPGcpProject(e.target.value)} />
+                <input
+                  required
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                  placeholder="my-gcp-project-id"
+                  value={pGcpProject}
+                  onChange={(e) => setPGcpProject(e.target.value)}
+                />
               </div>
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">Region / Location</label>
-                <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="us-central1 或 global" value={pGcpLocation} onChange={(e) => setPGcpLocation(e.target.value)} />
+                <input
+                  required
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                  placeholder={tr("us-central1 或 global", "us-central1 or global")}
+                  value={pGcpLocation}
+                  onChange={(e) => setPGcpLocation(e.target.value)}
+                />
               </div>
             </div>
           ) : (
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">Base URL（可选，私有代理/自建网关必填）</label>
-              <input className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="https://api.openai.com/v1" value={pBaseUrl} onChange={(e) => setPBaseUrl(e.target.value)} />
+              <label className="block text-xs text-zinc-400 mb-1">
+                {tr("Base URL（可选，私有代理/自建网关必填）", "Base URL (Optional; required for custom gateways/proxies)")}
+              </label>
+              <input
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                placeholder="https://api.openai.com/v1"
+                value={pBaseUrl}
+                onChange={(e) => setPBaseUrl(e.target.value)}
+              />
             </div>
           )}
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">选择 Vault 凭据（优先显示模型密钥类）</label>
+            <label className="block text-xs text-zinc-400 mb-1">
+              {tr("选择 Vault 凭据（优先显示模型密钥类）", "Select Vault Secret (LLM keys prioritized)")}
+            </label>
             <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={pSecretId} onChange={(e) => setPSecretId(e.target.value)}>
-              <option value="">-- 不选（或在下方直接填 API Key 自动加密）--</option>
+              <option value="">
+                {tr("-- 不选（或在下方直接填 API Key 自动加密）--", "-- None (or paste an API key below to auto-encrypt) --")}
+              </option>
               {llmSecrets.length > 0 && (
-                <optgroup label="推荐：模型密钥 / GCP SA">
+                <optgroup label={tr("推荐：模型密钥 / GCP SA", "Recommended: LLM Key / GCP SA")}>
                   {llmSecrets.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name} ({s.scope})</option>
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.scope})
+                    </option>
                   ))}
                 </optgroup>
               )}
               {otherSecrets.length > 0 && (
-                <optgroup label="其他分类凭据">
+                <optgroup label={tr("其他分类凭据", "Other Categories")}>
                   {otherSecrets.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name} ({s.scope} · {s.category})</option>
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.scope} · {s.category})
+                    </option>
                   ))}
                 </optgroup>
               )}
@@ -550,20 +623,37 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
             <div>
               <label className="block text-xs text-zinc-400 mb-1">
                 {pType === "vertex_ai"
-                  ? "Service Account JSON（可选；在 GKE 上留空将自动走 Workload Identity ADC）"
-                  : "或直接填入 API Key（提交时自动存入 Vault）"}
+                  ? tr(
+                      "Service Account JSON（可选；在 GKE 上留空将自动走 Workload Identity ADC）",
+                      "Service Account JSON (Optional; leave blank on GKE to use Workload Identity ADC)",
+                    )
+                  : tr("或直接填入 API Key（提交时自动存入 Vault）", "Or enter API Key directly (auto-stored in Vault on submit)")}
               </label>
               {pType === "vertex_ai" ? (
-                <textarea rows={3} className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs font-mono" placeholder='{"type": "service_account", ...}（留空则走 ADC）' value={pInlineApiKey} onChange={(e) => setPInlineApiKey(e.target.value)} />
+                <textarea
+                  rows={3}
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs font-mono"
+                  placeholder={tr('{"type": "service_account", ...}（留空则走 ADC）', '{"type": "service_account", ...} (leave blank for ADC)')}
+                  value={pInlineApiKey}
+                  onChange={(e) => setPInlineApiKey(e.target.value)}
+                />
               ) : (
-                <input type="password" className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="sk-..." value={pInlineApiKey} onChange={(e) => setPInlineApiKey(e.target.value)} />
+                <input
+                  type="password"
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                  placeholder="sk-..."
+                  value={pInlineApiKey}
+                  onChange={(e) => setPInlineApiKey(e.target.value)}
+                />
               )}
             </div>
           )}
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShowProviderModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800 hover:bg-zinc-700">取消</button>
+            <button type="button" onClick={() => setShowProviderModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800 hover:bg-zinc-700">
+              {tr("取消", "Cancel")}
+            </button>
             <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">
-              {editingProvider ? "保存修改" : "创建 Provider"}
+              {editingProvider ? tr("保存修改", "Save Changes") : tr("创建 Provider", "Create Provider")}
             </button>
           </div>
         </form>
@@ -572,72 +662,127 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
       {/* Modal: Create / Edit Model Config */}
       <Modal
         open={showModelModal}
-        title={editingModel ? `编辑逻辑模型 — ${editingModel.display_name}` : "新建逻辑模型（Model Config）"}
-        subtitle="租户级同名 alias 运行时自动覆盖全局 alias，并按单价自动计费"
+        title={
+          editingModel
+            ? tr(`编辑逻辑模型 — ${editingModel.display_name}`, `Edit Model Config — ${editingModel.display_name}`)
+            : tr("新建逻辑模型（Model Config）", "New Model Config")
+        }
+        subtitle={tr(
+          "租户级同名 alias 运行时自动覆盖全局 alias，并按单价自动计费",
+          "Tenant-scoped aliases override global aliases with the same name and meter costs automatically",
+        )}
         onClose={() => setShowModelModal(false)}
       >
         <form onSubmit={handleSaveModelConfig} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">所属 Provider</label>
+              <label className="block text-xs text-zinc-400 mb-1">{tr("所属 Provider", "Provider")}</label>
               <select required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mProviderId} onChange={(e) => setMProviderId(e.target.value)}>
                 {providers.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name} ({p.provider_type})</option>
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.provider_type})
+                  </option>
                 ))}
               </select>
             </div>
             {!editingModel && isPlatformAdmin && (
               <div>
-                <label className="block text-xs text-zinc-400 mb-1">作用域</label>
+                <label className="block text-xs text-zinc-400 mb-1">{tr("作用域", "Scope")}</label>
                 <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mScope} onChange={(e) => setMScope(e.target.value)}>
-                  <option value="tenant">当前租户 (tenant)</option>
-                  <option value="global">全局共享 (global)</option>
+                  <option value="tenant">{tr("当前租户 (tenant)", "Tenant (tenant)")}</option>
+                  <option value="global">{tr("全局共享 (global)", "Global (global)")}</option>
                 </select>
               </div>
             )}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">逻辑别名 (alias)</label>
-              <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="如 default-reasoning" value={mAlias} onChange={(e) => setMAlias(e.target.value)} />
+              <label className="block text-xs text-zinc-400 mb-1">{tr("逻辑别名 (alias)", "Logical Alias")}</label>
+              <input
+                required
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                placeholder={tr("如 default-reasoning", "e.g. default-reasoning")}
+                value={mAlias}
+                onChange={(e) => setMAlias(e.target.value)}
+              />
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">真实模型 ID (model_id)</label>
-              <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="如 claude-sonnet-4-6 / gpt-4o" value={mModelId} onChange={(e) => setMModelId(e.target.value)} />
+              <label className="block text-xs text-zinc-400 mb-1">{tr("真实模型 ID (model_id)", "Upstream Model ID")}</label>
+              <input
+                required
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                placeholder={tr("如 claude-sonnet-4-6 / gpt-4o", "e.g. claude-sonnet-4-6 / gpt-4o")}
+                value={mModelId}
+                onChange={(e) => setMModelId(e.target.value)}
+              />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">展示名称</label>
-              <input className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="Claude Sonnet 4.6" value={mDisplayName} onChange={(e) => setMDisplayName(e.target.value)} />
+              <label className="block text-xs text-zinc-400 mb-1">{tr("展示名称", "Display Name")}</label>
+              <input
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                placeholder="Claude Sonnet 4.6"
+                value={mDisplayName}
+                onChange={(e) => setMDisplayName(e.target.value)}
+              />
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">上下文窗口</label>
-              <input type="number" min={1} className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mContextWindow} onChange={(e) => setMContextWindow(Number(e.target.value))} />
+              <label className="block text-xs text-zinc-400 mb-1">{tr("上下文窗口", "Context Window")}</label>
+              <input
+                type="number"
+                min={1}
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                value={mContextWindow}
+                onChange={(e) => setMContextWindow(Number(e.target.value))}
+              />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">输入单价 (USD / 1M Tokens)</label>
-              <input type="number" step="0.0001" min={0} className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mInPrice} onChange={(e) => setMInPrice(e.target.value)} />
+              <label className="block text-xs text-zinc-400 mb-1">{tr("输入单价 (USD / 1M Tokens)", "Input Price (USD / 1M Tokens)")}</label>
+              <input
+                type="number"
+                step="0.0001"
+                min={0}
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                value={mInPrice}
+                onChange={(e) => setMInPrice(e.target.value)}
+              />
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">输出单价 (USD / 1M Tokens)</label>
-              <input type="number" step="0.0001" min={0} className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mOutPrice} onChange={(e) => setMOutPrice(e.target.value)} />
+              <label className="block text-xs text-zinc-400 mb-1">{tr("输出单价 (USD / 1M Tokens)", "Output Price (USD / 1M Tokens)")}</label>
+              <input
+                type="number"
+                step="0.0001"
+                min={0}
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                value={mOutPrice}
+                onChange={(e) => setMOutPrice(e.target.value)}
+              />
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShowModelModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800 hover:bg-zinc-700">取消</button>
+            <button type="button" onClick={() => setShowModelModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800 hover:bg-zinc-700">
+              {tr("取消", "Cancel")}
+            </button>
             <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">
-              {editingModel ? "保存修改" : "保存模型"}
+              {editingModel ? tr("保存修改", "Save Changes") : tr("保存模型", "Save Model")}
             </button>
           </div>
         </form>
       </Modal>
       <ConfirmModal
         open={Boolean(confirmDelete)}
-        title={confirmDelete?.kind === "provider" ? "删除 Model Provider" : "删除逻辑模型配置"}
-        description={`确定要删除「${confirmDelete?.kind === "provider" ? confirmDelete?.item?.name : confirmDelete?.item?.display_name}」吗？`}
+        title={
+          confirmDelete?.kind === "provider"
+            ? tr("删除 Model Provider", "Delete Model Provider")
+            : tr("删除逻辑模型配置", "Delete Model Config")
+        }
+        description={tr(
+          `确定要删除「${confirmDelete?.kind === "provider" ? confirmDelete?.item?.name : confirmDelete?.item?.display_name}」吗？`,
+          `Are you sure you want to delete "${confirmDelete?.kind === "provider" ? confirmDelete?.item?.name : confirmDelete?.item?.display_name}"?`,
+        )}
         onConfirm={executeConfirmDelete}
         onCancel={() => setConfirmDelete(null)}
       />

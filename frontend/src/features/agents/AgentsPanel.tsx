@@ -29,7 +29,8 @@ import {
 import { ConfirmModal } from "../../components/ConfirmModal";
 import { Modal } from "../../components/Modal";
 import { Toast } from "../../components/Toast";
-import { apiFetch, getAuth } from "../../lib/api";
+import { apiFetch, apiRawFetch } from "../../lib/api";
+import { useI18n } from "../../lib/i18n";
 
 interface AgentsPanelProps {
   tenantId: string;
@@ -53,6 +54,7 @@ function SandboxConfigCard({
   value: SandboxPolicyState;
   onChange: (next: SandboxPolicyState) => void;
 }) {
+  const { tr } = useI18n();
   return (
     <div
       className={`rounded-2xl border transition-all ${
@@ -74,9 +76,14 @@ function SandboxConfigCard({
             <Terminal className="w-4 h-4" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-zinc-100">代码执行沙箱（Agent Sandbox）</div>
+            <div className="text-xs font-semibold text-zinc-100">
+              {tr("代码执行沙箱（Agent Sandbox）", "Code Execution Sandbox")}
+            </div>
             <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
-              按需懒创建 · 按会话复用工作区 · 零宿主机凭据注入
+              {tr(
+                "按需懒创建 · 按会话复用工作区 · 零宿主机凭据注入",
+                "Lazy on-demand provisioning · Per-thread workspace reuse · Zero host credential injection",
+              )}
             </div>
           </div>
         </div>
@@ -102,20 +109,24 @@ function SandboxConfigCard({
       {value.enabled && (
         <div className="px-4 pb-4 pt-3 border-t border-indigo-500/20 grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">沙箱运行引擎</label>
+            <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">
+              {tr("沙箱运行引擎", "Sandbox Runtime")}
+            </label>
             <select
               className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3 py-2 text-xs text-zinc-100 focus:outline-none"
               value={value.provider}
               onChange={(e) => onChange({ ...value, provider: e.target.value })}
             >
-              <option value="gke_agent_sandbox">GKE Agent Sandbox (生产)</option>
-              <option value="docker">Local Docker (本地开发)</option>
+              <option value="gke_agent_sandbox">{tr("GKE Agent Sandbox (生产)", "GKE Agent Sandbox (Prod)")}</option>
+              <option value="docker">{tr("Local Docker (本地开发)", "Local Docker (Dev)")}</option>
             </select>
           </div>
 
           {value.provider === "gke_agent_sandbox" ? (
             <div>
-              <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">GKE WarmPool 名称</label>
+              <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">
+                {tr("GKE WarmPool 名称", "GKE WarmPool Name")}
+              </label>
               <input
                 className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none"
                 placeholder="python-std"
@@ -125,7 +136,9 @@ function SandboxConfigCard({
             </div>
           ) : (
             <div>
-              <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">Docker 镜像</label>
+              <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">
+                {tr("Docker 镜像", "Docker Image")}
+              </label>
               <input
                 className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none"
                 placeholder="python:3.12-slim"
@@ -136,15 +149,17 @@ function SandboxConfigCard({
           )}
 
           <div>
-            <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">出网安全策略</label>
+            <label className="block text-[11px] font-medium text-zinc-400 mb-1.5">
+              {tr("出网安全策略", "Network Egress Policy")}
+            </label>
             <select
               className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3 py-2 text-xs text-zinc-100 focus:outline-none"
               value={value.network_egress}
               onChange={(e) => onChange({ ...value, network_egress: e.target.value })}
             >
-              <option value="restricted">受控出网 (restricted)</option>
-              <option value="none">完全断网 (none)</option>
-              <option value="allow">允许出网 (allow)</option>
+              <option value="restricted">{tr("受控出网 (restricted)", "Restricted (restricted)")}</option>
+              <option value="none">{tr("完全断网 (none)", "Air-gapped (none)")}</option>
+              <option value="allow">{tr("允许出网 (allow)", "Allowed (allow)")}</option>
             </select>
           </div>
         </div>
@@ -162,6 +177,7 @@ const DEFAULT_SANDBOX: SandboxPolicyState = {
 };
 
 export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpenTraces }: AgentsPanelProps) {
+  const { tr } = useI18n();
   const [agents, setAgents] = useState<any[]>([]);
   const [models, setModels] = useState<any[]>([]);
   const [skills, setSkills] = useState<any[]>([]);
@@ -285,7 +301,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
       setCName("");
       setCDesc("");
       setCSandbox(DEFAULT_SANDBOX);
-      setNotice("Agent 创建成功，点击「编排绑定」可挂载 Skills、Tools 与 MCP");
+      setNotice(
+        tr(
+          "Agent 创建成功，点击「编排绑定」可挂载 Skills、Tools 与 MCP",
+          "Agent created. Click Orchestrate to bind Skills, Tools, and MCP servers.",
+        ),
+      );
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -472,7 +493,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
       ]);
       const savedAgentId = editAgent.id;
       setEditAgent(null);
-      setNotice("Agent 草稿配置与能力绑定已保存（如需线上生效请点击发布版本）");
+      setNotice(
+        tr(
+          "Agent 草稿配置与能力绑定已保存（如需线上生效请点击发布版本）",
+          "Agent draft & capability bindings saved (publish a version to go live).",
+        ),
+      );
       await loadAll();
       if (detailAgent?.id === savedAgentId) {
         await openAgentDetail({ id: savedAgentId });
@@ -507,7 +533,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
         body: JSON.stringify({ version_label: pubLabel.trim() || null, changelog: pubLog.trim() || null }),
       });
       setPubLog("");
-      setNotice(`已发布不可变快照 ${res.version_label} 并设为线上生效版`);
+      setNotice(
+        tr(
+          `已发布不可变快照 ${res.version_label} 并设为线上生效版`,
+          `Published immutable snapshot ${res.version_label} as active live version`,
+        ),
+      );
       await loadAll();
       await openVersions({ ...versionAgent, latest_version_number: res.version_number });
       if (detailAgent?.id === versionAgent.id) {
@@ -528,7 +559,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
         method: "POST",
         body: JSON.stringify({ version_id: versionId }),
       });
-      setNotice(`Agent 线上版本已回滚至 ${res.version_label}`);
+      setNotice(tr(`Agent 线上版本已回滚至 ${res.version_label}`, `Rolled back live version to ${res.version_label}`));
       await openVersions(versionAgent);
       await loadAll();
       if (detailAgent?.id === versionAgent.id) {
@@ -550,7 +581,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
         method: "POST",
         body: JSON.stringify({ slug: newSlug, name: `${agent.name} (Copy)` }),
       });
-      setNotice(`已克隆 Agent 为「${agent.name} (Copy)」`);
+      setNotice(tr(`已克隆 Agent 为「${agent.name} (Copy)」`, `Forked agent as "${agent.name} (Copy)"`));
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -566,7 +597,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
       await apiFetch(`/agents/${agent.id}`, { method: "DELETE" });
       if (activeAgent?.id === agent.id) setActiveAgent(null);
       if (detailAgent?.id === agent.id) setDetailAgent(null);
-      setNotice(`Agent「${agent.name}」已归档删除`);
+      setNotice(tr(`Agent「${agent.name}」已归档删除`, `Agent "${agent.name}" archived`));
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -577,17 +608,18 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
     if (!activeAgent || !prompt.trim()) return;
     setRunning(true);
     setStreamLog("");
-    const { token, tenantId: tid } = getAuth();
     try {
-      const resp = await fetch(`/api/v1/agents/${activeAgent.id}/runs/stream`, {
+      const resp = await apiRawFetch(`/api/v1/agents/${activeAgent.id}/runs/stream`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          "X-Tenant-ID": tid,
         },
         body: JSON.stringify({ mode: runMode, input: { message: prompt } }),
       });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ error: { message: resp.statusText } }));
+        throw new Error(err?.error?.message || `HTTP ${resp.status}`);
+      }
       const reader = resp.body?.getReader();
       const decoder = new TextDecoder();
       while (reader) {
@@ -618,7 +650,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                 onClick={() => setDetailAgent(null)}
                 className="inline-flex items-center gap-1.5 text-xs bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 px-3 py-1.5 rounded-xl transition shrink-0"
               >
-                <ArrowLeft className="w-3.5 h-3.5" /> 返回 Agent Hub
+                <ArrowLeft className="w-3.5 h-3.5" /> {tr("返回 Agent Hub", "Back to Agent Hub")}
               </button>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -633,13 +665,15 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                         : "bg-zinc-800 text-zinc-400 border-zinc-700"
                     }`}
                   >
-                    {detailAgent.status === "published" ? `已发布 v${detailAgent.latest_version_number}` : "草稿态"}
+                    {detailAgent.status === "published"
+                      ? tr(`已发布 v${detailAgent.latest_version_number}`, `Published v${detailAgent.latest_version_number}`)
+                      : tr("草稿态", "Draft")}
                   </span>
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono">
                     {detailAgent.harness_type}
                   </span>
                 </div>
-                <p className="text-xs text-zinc-400 mt-0.5">{detailAgent.description || "无描述"}</p>
+                <p className="text-xs text-zinc-400 mt-0.5">{detailAgent.description || tr("无描述", "No description")}</p>
               </div>
             </div>
 
@@ -649,27 +683,27 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                   onClick={() => onChatWithAgent(detailAgent.id)}
                   className="inline-flex items-center gap-1.5 text-xs bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-medium px-3.5 py-1.5 rounded-xl transition shadow-md shadow-indigo-600/20"
                 >
-                  <MessageSquare className="w-3.5 h-3.5" /> 去对话测试
+                  <MessageSquare className="w-3.5 h-3.5" /> {tr("去对话测试", "Test in Chat")}
                 </button>
               )}
               <button
                 onClick={() => openOrchestrate(detailAgent)}
                 className="inline-flex items-center gap-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3 py-1.5 rounded-xl transition"
               >
-                <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> 编排绑定
+                <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> {tr("编排绑定", "Orchestrate")}
               </button>
               <button
                 onClick={() => openVersions(detailAgent)}
                 className="inline-flex items-center gap-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3 py-1.5 rounded-xl transition"
               >
-                <History className="w-3.5 h-3.5 text-emerald-400" /> 发布 / 回滚
+                <History className="w-3.5 h-3.5 text-emerald-400" /> {tr("发布 / 回滚", "Publish / Rollback")}
               </button>
               {onOpenTraces && (
                 <button
                   onClick={onOpenTraces}
                   className="inline-flex items-center gap-1.5 text-xs bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 px-3 py-1.5 rounded-xl transition"
                 >
-                  <Activity className="w-3.5 h-3.5 text-amber-400" /> 查看 Trace
+                  <Activity className="w-3.5 h-3.5 text-amber-400" /> {tr("查看 Trace", "View Traces")}
                 </button>
               )}
             </div>
@@ -682,7 +716,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
             <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-1.5">
               <div className="text-[10px] uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-indigo-400" /> 默认逻辑模型
+                <Cpu className="w-3.5 h-3.5 text-indigo-400" /> {tr("默认逻辑模型", "Default Model")}
               </div>
               {detailAgent.default_model_id && modelById[detailAgent.default_model_id] ? (
                 <>
@@ -692,18 +726,20 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                   </div>
                 </>
               ) : (
-                <div className="text-xs text-zinc-400">未绑定（使用 Dry-Run 或对话页临时覆盖）</div>
+                <div className="text-xs text-zinc-400">
+                  {tr("未绑定（使用 Dry-Run 或对话页临时覆盖）", "Unbound (Dry-Run or Chat model override)")}
+                </div>
               )}
             </div>
 
             <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-1.5">
               <div className="text-[10px] uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
-                <Terminal className="w-3.5 h-3.5 text-emerald-400" /> 沙盒执行策略
+                <Terminal className="w-3.5 h-3.5 text-emerald-400" /> {tr("沙盒执行策略", "Sandbox Policy")}
               </div>
               {detailAgent.sandbox_policy?.enabled ? (
                 <>
                   <div className="text-sm font-semibold text-emerald-300">
-                    已启用 · {detailAgent.sandbox_policy.provider || "gke_agent_sandbox"}
+                    {tr("已启用", "Enabled")} · {detailAgent.sandbox_policy.provider || "gke_agent_sandbox"}
                   </div>
                   <div className="text-[11px] font-mono text-zinc-400 truncate">
                     {detailAgent.sandbox_policy.provider === "docker"
@@ -713,7 +749,9 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                   </div>
                 </>
               ) : (
-                <div className="text-xs text-zinc-400">未启用代码沙盒（纯对话与工具调用模式）</div>
+                <div className="text-xs text-zinc-400">
+                  {tr("未启用代码沙盒（纯对话与工具调用模式）", "Sandbox disabled (chat & tool calling only)")}
+                </div>
               )}
             </div>
 
@@ -751,11 +789,11 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
               return (
                 <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-1.5">
                   <div className="text-[10px] uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
-                    <Box className="w-3.5 h-3.5 text-amber-400" /> 已挂载能力与安全态势
+                    <Box className="w-3.5 h-3.5 text-amber-400" /> {tr("已挂载能力与安全态势", "Capabilities & Security Posture")}
                   </div>
                   <div className="text-sm font-semibold text-white font-mono">
                     {(detailAgent.skill_bindings || []).filter((x: any) => x.enabled).length} Skills ·{" "}
-                    {totalEffectiveTools} 生效 Tools · {enabledMcpBindings.length} MCP
+                    {totalEffectiveTools} {tr("生效 Tools", "Active Tools")} · {enabledMcpBindings.length} MCP
                   </div>
                   <div className="flex items-center gap-2 text-[11px] flex-wrap">
                     <span
@@ -765,9 +803,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                           : "bg-zinc-950 text-zinc-400 border-zinc-800"
                       }`}
                     >
-                      <Shield className="w-3 h-3" /> {hitlToolsCount} 个开启 HITL 审批
+                      <Shield className="w-3 h-3" />{" "}
+                      {tr(`${hitlToolsCount} 个开启 HITL 审批`, `${hitlToolsCount} HITL Guarded`)}
                     </span>
-                    <span className="text-zinc-500">· {detailVersions.length} 个发布快照</span>
+                    <span className="text-zinc-500">
+                      · {tr(`${detailVersions.length} 个发布快照`, `${detailVersions.length} snapshots`)}
+                    </span>
                   </div>
                 </div>
               );
@@ -777,7 +818,9 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
           {/* System Prompt Preview */}
           <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl overflow-hidden">
             <div className="px-4 py-2.5 bg-zinc-950/70 border-b border-zinc-800 flex items-center justify-between">
-              <span className="text-xs font-semibold text-zinc-200">System Prompt（系统人设与指令）</span>
+              <span className="text-xs font-semibold text-zinc-200">
+                {tr("System Prompt（系统人设与指令）", "System Prompt")}
+              </span>
               <button
                 type="button"
                 onClick={() => {
@@ -788,11 +831,11 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                 className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-white bg-zinc-900 border border-zinc-800 px-2.5 py-1 rounded-lg transition"
               >
                 {copiedPrompt ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                {copiedPrompt ? "已复制" : "复制"}
+                {copiedPrompt ? tr("已复制", "Copied") : tr("复制", "Copy")}
               </button>
             </div>
             <pre className="p-4 text-xs font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto">
-              {detailAgent.system_prompt || "（未设置 System Prompt）"}
+              {detailAgent.system_prompt || tr("（未设置 System Prompt）", "(No System Prompt configured)")}
             </pre>
           </div>
 
@@ -800,7 +843,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-2.5">
               <div className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5" /> 已绑定 Skills
+                <Sparkles className="w-3.5 h-3.5" /> {tr("已绑定 Skills", "Bound Skills")}
               </div>
               <div className="space-y-2">
                 {(detailAgent.skill_bindings || []).filter((x: any) => x.enabled).map((sb: any) => {
@@ -816,13 +859,15 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                         )}
                       </div>
                       <div className="text-[10px] text-zinc-500 font-mono">
-                        {sb.pinned_version_id ? "已锁定指定版本" : "跟随 Skill 最新生效版"}
+                        {sb.pinned_version_id
+                          ? tr("已锁定指定版本", "Pinned to specific version")
+                          : tr("跟随 Skill 最新生效版", "Follows latest active version")}
                       </div>
                     </div>
                   );
                 })}
                 {(detailAgent.skill_bindings || []).filter((x: any) => x.enabled).length === 0 && (
-                  <div className="text-xs text-zinc-500 py-4 text-center">未挂载任何 Skill</div>
+                  <div className="text-xs text-zinc-500 py-4 text-center">{tr("未挂载任何 Skill", "No skills bound")}</div>
                 )}
               </div>
             </div>
@@ -830,10 +875,10 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
             <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-2.5">
               <div className="text-xs font-semibold text-indigo-300 flex items-center justify-between">
                 <span className="flex items-center gap-1.5">
-                  <Wrench className="w-3.5 h-3.5" /> 已绑定自定义 Tools
+                  <Wrench className="w-3.5 h-3.5" /> {tr("已绑定自定义 Tools", "Bound Custom Tools")}
                 </span>
                 <span className="text-[10px] font-mono text-zinc-500">
-                  {(detailAgent.tool_bindings || []).filter((x: any) => x.enabled).length} 项
+                  {(detailAgent.tool_bindings || []).filter((x: any) => x.enabled).length} {tr("项", "items")}
                 </span>
               </div>
               <div className="space-y-2">
@@ -852,23 +897,23 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                         </span>
                         {effectiveApproval ? (
                           <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0 font-medium">
-                            <Shield className="w-2.5 h-2.5" /> HITL 需审批
+                            <Shield className="w-2.5 h-2.5" /> {tr("HITL 需审批", "HITL Approval")}
                           </span>
                         ) : (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-800 shrink-0">
-                            自动执行
+                            {tr("自动执行", "Auto-run")}
                           </span>
                         )}
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500 font-mono">
                         <span className="truncate">{t ? `${t.tool_type} · ${t.name}` : tb.custom_tool_id}</span>
-                        <span className="shrink-0">{isOverridden ? "编排覆盖" : "工具默认"}</span>
+                        <span className="shrink-0">{isOverridden ? tr("编排覆盖", "Overridden") : tr("工具默认", "Tool default")}</span>
                       </div>
                     </div>
                   );
                 })}
                 {(detailAgent.tool_bindings || []).filter((x: any) => x.enabled).length === 0 && (
-                  <div className="text-xs text-zinc-500 py-4 text-center">未挂载自定义 Tool</div>
+                  <div className="text-xs text-zinc-500 py-4 text-center">{tr("未挂载自定义 Tool", "No custom tools bound")}</div>
                 )}
               </div>
             </div>
@@ -876,10 +921,10 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
             <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-2.5">
               <div className="text-xs font-semibold text-emerald-300 flex items-center justify-between">
                 <span className="flex items-center gap-1.5">
-                  <Server className="w-3.5 h-3.5" /> 已绑定 MCP Servers
+                  <Server className="w-3.5 h-3.5" /> {tr("已绑定 MCP Servers", "Bound MCP Servers")}
                 </span>
                 <span className="text-[10px] font-mono text-zinc-500">
-                  {(detailAgent.mcp_bindings || []).filter((x: any) => x.enabled).length} 个服务
+                  {(detailAgent.mcp_bindings || []).filter((x: any) => x.enabled).length} {tr("个服务", "servers")}
                 </span>
               </div>
               <div className="space-y-2.5">
@@ -909,7 +954,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                   // Sort HITL-required tools first for immediate security visibility
                   effectiveTools.sort((a, b) => Number(b.hitl) - Number(a.hitl) || a.name.localeCompare(b.name));
                   const isExpanded = Boolean(expandedDetailMcps[mb.mcp_server_id]);
-                  const visibleTools = isExpanded ? effectiveTools : effectiveTools.slice(0, 8);
+                  const visibleTools = isExpanded ? effectiveTools : effectiveTools.slice(0, 3);
                   const hiddenCount = effectiveTools.length - visibleTools.length;
 
                   return (
@@ -918,8 +963,11 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                         <span className="text-xs font-semibold text-white truncate">{srv?.name || mb.mcp_server_id}</span>
                         <span className="text-[10px] font-mono text-zinc-400 shrink-0">
                           {mb.allowed_tools === null
-                            ? `全量 ${effectiveTools.length} 项`
-                            : `白名单 ${effectiveTools.length}/${cached.length || effectiveTools.length}`}
+                            ? tr(`全量 ${effectiveTools.length} 项`, `All ${effectiveTools.length}`)
+                            : tr(
+                                `白名单 ${effectiveTools.length}/${cached.length || effectiveTools.length}`,
+                                `Allowlist ${effectiveTools.length}/${cached.length || effectiveTools.length}`,
+                              )}
                         </span>
                       </div>
 
@@ -934,16 +982,16 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                               <span className="font-mono text-zinc-200 truncate">{et.name}</span>
                               {et.hitl ? (
                                 <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0 font-medium">
-                                  <Shield className="w-2.5 h-2.5" /> HITL 需审批
+                                  <Shield className="w-2.5 h-2.5" /> {tr("HITL 需审批", "HITL Approval")}
                                 </span>
                               ) : (
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-950 text-zinc-500 border border-zinc-800 shrink-0">
-                                  自动执行
+                                  {tr("自动执行", "Auto-run")}
                                 </span>
                               )}
                             </div>
                           ))}
-                          {effectiveTools.length > 8 && (
+                          {effectiveTools.length > 3 && (
                             <button
                               type="button"
                               onClick={() =>
@@ -954,20 +1002,27 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                               }
                               className="w-full text-center text-[11px] text-emerald-300 hover:underline pt-1"
                             >
-                              {isExpanded ? "收起工具列表" : `展开其余 ${hiddenCount} 个工具（共 ${effectiveTools.length} 个）`}
+                              {isExpanded
+                                ? tr("收起工具列表", "Collapse tools")
+                                : tr(
+                                    `展开其余 ${hiddenCount} 个工具（共 ${effectiveTools.length} 个）`,
+                                    `Show ${hiddenCount} more tools (${effectiveTools.length} total)`,
+                                  )}
                             </button>
                           )}
                         </div>
                       ) : (
                         <div className="text-[11px] text-zinc-500 italic pt-1 border-t border-zinc-800/80">
-                          {cached.length === 0 ? "尚未同步工具（前往 MCP Hub 同步后展示）" : "白名单为空，当前未暴露任何工具"}
+                          {cached.length === 0
+                            ? tr("尚未同步工具（前往 MCP Hub 同步后展示）", "No tools synced yet (sync in MCP Hub)")
+                            : tr("白名单为空，当前未暴露任何工具", "Empty allowlist — no tools exposed")}
                         </div>
                       )}
                     </div>
                   );
                 })}
                 {(detailAgent.mcp_bindings || []).filter((x: any) => x.enabled).length === 0 && (
-                  <div className="text-xs text-zinc-500 py-4 text-center">未挂载 MCP Server</div>
+                  <div className="text-xs text-zinc-500 py-4 text-center">{tr("未挂载 MCP Server", "No MCP servers bound")}</div>
                 )}
               </div>
             </div>
@@ -977,312 +1032,364 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
         <>
           {/* Header */}
           <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold text-white tracking-tight flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500/25 to-violet-500/25 border border-indigo-500/30 flex items-center justify-center text-indigo-300">
-              <Bot className="w-4 h-4" />
-            </span>
-            Agent Hub
-          </h2>
-          <p className="text-xs text-zinc-400 mt-1">
-            编排多租户 DeepAgents、挂载双形态 Skills / 自定义 Tools / MCP、配置 GKE 沙箱与不可变版本发布
-          </p>
-        </div>
-        <button
-          onClick={() => setShowCreateModal(true)}
-          className="flex items-center gap-1.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-medium px-4 py-2.5 rounded-xl transition shadow-lg shadow-indigo-600/20"
-        >
-          <Plus className="w-4 h-4" /> 新建 Agent
-        </button>
-      </div>
+            <div>
+              <h2 className="text-xl font-semibold text-white tracking-tight flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500/25 to-violet-500/25 border border-indigo-500/30 flex items-center justify-center text-indigo-300">
+                  <Bot className="w-4 h-4" />
+                </span>
+                Agent Hub
+              </h2>
+              <p className="text-xs text-zinc-400 mt-1">
+                {tr(
+                  "编排多租户 DeepAgents、挂载双形态 Skills / 自定义 Tools / MCP、配置 GKE 沙箱与不可变版本发布",
+                  "Orchestrate multi-tenant DeepAgents, bind Skills / Tools / MCP, configure sandboxes, and publish immutable snapshots",
+                )}
+              </p>
+            </div>
+            <button
+              onClick={() => setShowCreateModal(true)}
+              className="flex items-center gap-1.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-medium px-4 py-2.5 rounded-xl transition shadow-lg shadow-indigo-600/20"
+            >
+              <Plus className="w-4 h-4" /> {tr("新建 Agent", "New Agent")}
+            </button>
+          </div>
 
-      {/* KPI Strip + Search/Filter */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-[11px] text-zinc-500">Agent 总数</div>
-            <div className="text-xl font-semibold font-mono text-white mt-0.5">{agents.length}</div>
-          </div>
-          <Layers className="w-5 h-5 text-indigo-400/70" />
-        </div>
-        <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-[11px] text-zinc-500">已发布上线</div>
-            <div className="text-xl font-semibold font-mono text-emerald-400 mt-0.5">{publishedCount}</div>
-          </div>
-          <Rocket className="w-5 h-5 text-emerald-400/70" />
-        </div>
-        <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-[11px] text-zinc-500">全局共享 / 模板</div>
-            <div className="text-xl font-semibold font-mono text-violet-300 mt-0.5">{globalCount}</div>
-          </div>
-          <Globe className="w-5 h-5 text-violet-400/70" />
-        </div>
-        <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3.5 flex items-center justify-between">
-          <div>
-            <div className="text-[11px] text-zinc-500">可用能力资产</div>
-            <div className="text-xs font-mono text-zinc-200 mt-1">
-              {skills.length} Skills · {tools.length} Tools · {mcps.length} MCP
+          {/* KPI Strip + Search/Filter */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3.5 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] text-zinc-500">{tr("Agent 总数", "Total Agents")}</div>
+                <div className="text-xl font-semibold font-mono text-white mt-0.5">{agents.length}</div>
+              </div>
+              <Layers className="w-5 h-5 text-indigo-400/70" />
+            </div>
+            <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3.5 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] text-zinc-500">{tr("已发布上线", "Published")}</div>
+                <div className="text-xl font-semibold font-mono text-emerald-400 mt-0.5">{publishedCount}</div>
+              </div>
+              <Rocket className="w-5 h-5 text-emerald-400/70" />
+            </div>
+            <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3.5 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] text-zinc-500">{tr("全局共享 / 模板", "Global / Templates")}</div>
+                <div className="text-xl font-semibold font-mono text-violet-300 mt-0.5">{globalCount}</div>
+              </div>
+              <Globe className="w-5 h-5 text-violet-400/70" />
+            </div>
+            <div className="bg-zinc-900/60 border border-zinc-800/80 rounded-2xl px-4 py-3.5 flex items-center justify-between">
+              <div>
+                <div className="text-[11px] text-zinc-500">{tr("可用能力资产", "Available Assets")}</div>
+                <div className="text-xs font-mono text-zinc-200 mt-1">
+                  {skills.length} Skills · {tools.length} Tools · {mcps.length} MCP
+                </div>
+              </div>
+              <Box className="w-5 h-5 text-amber-400/70" />
             </div>
           </div>
-          <Box className="w-5 h-5 text-amber-400/70" />
-        </div>
-      </div>
 
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-2.5" />
-          <input
-            className="w-full bg-zinc-900/70 border border-zinc-800 focus:border-indigo-500 rounded-xl pl-9 pr-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none transition"
-            placeholder="搜索 Agent 名称、slug 或描述..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-        <div className="flex bg-zinc-900/80 border border-zinc-800 rounded-xl p-0.5 text-xs">
-          {([
-            { id: "", label: "全部" },
-            { id: "tenant", label: "租户私有" },
-            { id: "global", label: "全局共享" },
-          ] as const).map((f) => (
-            <button
-              key={f.id}
-              onClick={() => setScopeFilter(f.id)}
-              className={`px-3 py-1 rounded-lg transition ${
-                scopeFilter === f.id ? "bg-indigo-600 text-white font-medium" : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-      </div>
+          {/* Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-sm">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-2.5" />
+              <input
+                className="w-full bg-zinc-900/70 border border-zinc-800 focus:border-indigo-500 rounded-xl pl-9 pr-3 py-2 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none transition"
+                placeholder={tr("搜索 Agent 名称、slug 或描述...", "Search agent name, slug, or description...")}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <div className="flex bg-zinc-900/80 border border-zinc-800 rounded-xl p-0.5 text-xs">
+              {(
+                [
+                  { id: "", label: tr("全部", "All") },
+                  { id: "tenant", label: tr("租户私有", "Tenant") },
+                  { id: "global", label: tr("全局共享", "Global") },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => setScopeFilter(f.id)}
+                  className={`px-3 py-1 rounded-lg transition ${
+                    scopeFilter === f.id ? "bg-indigo-600 text-white font-medium" : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-      <Toast message={notice} type="success" onClose={() => setNotice("")} />
-      {error && <div className="text-xs text-rose-300 bg-rose-950/50 border border-rose-800/80 rounded-xl p-3">{error}</div>}
+          <Toast message={notice} type="success" onClose={() => setNotice("")} />
+          {error && <div className="text-xs text-rose-300 bg-rose-950/50 border border-rose-800/80 rounded-xl p-3">{error}</div>}
 
-      {/* Agent Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {filteredAgents.map((a) => {
-          const isSelected = activeAgent?.id === a.id;
-          const isPub = a.status === "published";
-          return (
-            <div
-              key={a.id}
-              onClick={() => setActiveAgent(isSelected ? null : a)}
-              className={`group cursor-pointer rounded-2xl border p-5 transition-all flex flex-col justify-between gap-4 ${
-                isSelected
-                  ? "bg-gradient-to-b from-indigo-950/40 to-zinc-900/90 border-indigo-500/60 shadow-lg shadow-indigo-500/10"
-                  : "bg-zinc-900/60 border-zinc-800/80 hover:border-zinc-700 hover:bg-zinc-900/90"
-              }`}
-            >
-              <div className="space-y-3">
-                {/* Card Top */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500/20 to-violet-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0">
-                      <Bot className="w-5 h-5" />
+          {/* Agent Cards Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {filteredAgents.map((a) => {
+              const isSelected = activeAgent?.id === a.id;
+              const isPub = a.status === "published";
+              return (
+                <div
+                  key={a.id}
+                  onClick={() => setActiveAgent(isSelected ? null : a)}
+                  className={`group cursor-pointer rounded-2xl border p-5 transition-all flex flex-col justify-between gap-4 ${
+                    isSelected
+                      ? "bg-gradient-to-b from-indigo-950/40 to-zinc-900/90 border-indigo-500/60 shadow-lg shadow-indigo-500/10"
+                      : "bg-zinc-900/60 border-zinc-800/80 hover:border-zinc-700 hover:bg-zinc-900/90"
+                  }`}
+                >
+                  <div className="space-y-3">
+                    {/* Card Top */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500/20 to-violet-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0">
+                          <Bot className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openAgentDetail(a);
+                            }}
+                            className="font-semibold text-sm text-white hover:text-indigo-300 transition truncate block text-left"
+                          >
+                            {a.name}
+                          </button>
+                          <div className="text-[11px] font-mono text-zinc-500 truncate">{a.slug}</div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          onClick={() => setConfirmForkAgent(a)}
+                          className="text-zinc-500 hover:text-indigo-300 p-1.5 rounded-lg hover:bg-zinc-800 transition"
+                          title={tr("克隆 / Fork 为新 Agent", "Fork as new Agent")}
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => setConfirmDeleteAgent(a)}
+                          className="text-zinc-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-zinc-800 transition"
+                          title={tr("删除 Agent", "Delete Agent")}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openAgentDetail(a);
-                        }}
-                        className="font-semibold text-sm text-white hover:text-indigo-300 transition truncate block text-left"
+
+                    {/* Description */}
+                    <p className="text-xs text-zinc-400 line-clamp-2 min-h-[2rem] leading-relaxed">
+                      {a.description ||
+                        tr(
+                          "基于 DeepAgents Harness 构建的企业级智能体，支持多工具编排与版本灰度发布。",
+                          "Enterprise agent built on DeepAgents Harness with multi-tool orchestration and immutable releases.",
+                        )}
+                    </p>
+
+                    {/* Metadata Badges */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-medium ${
+                          isPub
+                            ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
+                            : "bg-zinc-800/80 text-zinc-400 border-zinc-700"
+                        }`}
                       >
-                        {a.name}
-                      </button>
-                      <div className="text-[11px] font-mono text-zinc-500 truncate">{a.slug}</div>
+                        <span className={`w-1.5 h-1.5 rounded-full ${isPub ? "bg-emerald-400" : "bg-zinc-500"}`} />
+                        {isPub ? tr(`已发布 v${a.latest_version_number}`, `Published v${a.latest_version_number}`) : tr("草稿态", "Draft")}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/25 font-mono">
+                        {a.harness_type}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-zinc-950 text-zinc-400 border border-zinc-800">
+                        {a.scope === "global" ? tr("全局共享", "Global") : tr("租户私有", "Tenant")}
+                      </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                  {/* Card Actions */}
+                  <div className="pt-3 border-t border-zinc-800/80 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                     <button
-                      onClick={() => setConfirmForkAgent(a)}
-                      className="text-zinc-500 hover:text-indigo-300 p-1.5 rounded-lg hover:bg-zinc-800 transition"
-                      title="克隆 / Fork 为新 Agent"
+                      onClick={() => openAgentDetail(a)}
+                      className="flex items-center justify-center gap-1 text-xs bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 px-3 py-2 rounded-xl transition font-medium"
+                      title={tr("查看 Agent 只读配置全景", "Inspect full read-only Agent configuration")}
                     >
-                      <Copy className="w-3.5 h-3.5" />
+                      <Eye className="w-3.5 h-3.5 text-emerald-400" /> {tr("详情", "Details")}
                     </button>
                     <button
-                      onClick={() => setConfirmDeleteAgent(a)}
-                      className="text-zinc-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-zinc-800 transition"
-                      title="删除 Agent"
+                      onClick={() => openOrchestrate(a)}
+                      className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 py-2 rounded-xl transition font-medium"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> {tr("编排", "Orchestrate")}
+                    </button>
+                    <button
+                      onClick={() => openVersions(a)}
+                      className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-indigo-500/15 hover:bg-indigo-600 text-indigo-200 hover:text-white border border-indigo-500/30 py-2 rounded-xl transition font-medium"
+                    >
+                      <History className="w-3.5 h-3.5" /> {tr("发布", "Publish")}
                     </button>
                   </div>
                 </div>
+              );
+            })}
 
-                {/* Description */}
-                <p className="text-xs text-zinc-400 line-clamp-2 min-h-[2rem] leading-relaxed">
-                  {a.description || "基于 DeepAgents Harness 构建的企业级智能体，支持多工具编排与版本灰度发布。"}
+            {filteredAgents.length === 0 && (
+              <div className="col-span-full bg-zinc-900/40 border border-dashed border-zinc-800 rounded-2xl p-12 text-center space-y-3">
+                <div className="w-12 h-12 mx-auto rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-500">
+                  <Bot className="w-6 h-6" />
+                </div>
+                <div className="text-sm font-medium text-zinc-300">{tr("暂无匹配的 Agent", "No matching agents")}</div>
+                <p className="text-xs text-zinc-500">
+                  {tr("点击右上角「新建 Agent」创建你的第一个 DeepAgent，或调整筛选条件。", "Click New Agent above to create your first DeepAgent, or adjust filters.")}
                 </p>
+              </div>
+            )}
+          </div>
 
-                {/* Metadata Badges */}
-                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-medium ${
-                      isPub
-                        ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
-                        : "bg-zinc-800/80 text-zinc-400 border-zinc-700"
-                    }`}
+          {/* Inline SSE Debug Drawer (when clicking any Agent card) */}
+          {activeAgent && (
+            <div className="bg-zinc-900/80 border border-indigo-500/40 rounded-2xl p-5 space-y-3 shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-semibold text-indigo-300 flex items-center gap-2">
+                  <Terminal className="w-4 h-4" /> {tr("快速 SSE 事件调试", "Quick SSE Event Debugger")} — {activeAgent.name}
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-zinc-400">{tr("运行模式:", "Mode:")}</span>
+                  <select
+                    className="bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1 text-xs text-zinc-200"
+                    value={runMode}
+                    onChange={(e) => setRunMode(e.target.value as "draft" | "published")}
                   >
-                    <span className={`w-1.5 h-1.5 rounded-full ${isPub ? "bg-emerald-400" : "bg-zinc-500"}`} />
-                    {isPub ? `已发布 v${a.latest_version_number}` : "草稿态"}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300 border border-indigo-500/25 font-mono">
-                    {a.harness_type}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full bg-zinc-950 text-zinc-400 border border-zinc-800">
-                    {a.scope === "global" ? "全局共享" : "租户私有"}
-                  </span>
+                    <option value="published">{tr("线上发布版 (published)", "Published (published)")}</option>
+                    <option value="draft">{tr("草稿调试态 (draft)", "Draft Debug (draft)")}</option>
+                  </select>
                 </div>
               </div>
-
-              {/* Card Actions */}
-              <div className="pt-3 border-t border-zinc-800/80 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+              <div className="flex gap-2">
+                <input
+                  className="flex-1 bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none"
+                  placeholder={tr("输入测试消息，实时查看底层原始 SSE 事件流...", "Enter a test prompt to inspect raw SSE stream events...")}
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && runAgentStream()}
+                />
                 <button
-                  onClick={() => openAgentDetail(a)}
-                  className="flex items-center justify-center gap-1 text-xs bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 px-3 py-2 rounded-xl transition font-medium"
-                  title="查看 Agent 只读配置全景"
+                  disabled={running}
+                  onClick={runAgentStream}
+                  className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-2 rounded-xl text-xs font-semibold text-white transition"
                 >
-                  <Eye className="w-3.5 h-3.5 text-emerald-400" /> 详情
-                </button>
-                <button
-                  onClick={() => openOrchestrate(a)}
-                  className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 py-2 rounded-xl transition font-medium"
-                >
-                  <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> 编排
-                </button>
-                <button
-                  onClick={() => openVersions(a)}
-                  className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-indigo-500/15 hover:bg-indigo-600 text-indigo-200 hover:text-white border border-indigo-500/30 py-2 rounded-xl transition font-medium"
-                >
-                  <History className="w-3.5 h-3.5" /> 发布
+                  <Play className="w-3.5 h-3.5" /> {running ? tr("运行中...", "Running...") : tr("发送调试", "Run Debug")}
                 </button>
               </div>
+              {streamLog && (
+                <pre className="bg-zinc-950 border border-zinc-800 rounded-xl p-3.5 text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-64">
+                  {streamLog}
+                </pre>
+              )}
             </div>
-          );
-        })}
-
-        {filteredAgents.length === 0 && (
-          <div className="col-span-full bg-zinc-900/40 border border-dashed border-zinc-800 rounded-2xl p-12 text-center space-y-3">
-            <div className="w-12 h-12 mx-auto rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-500">
-              <Bot className="w-6 h-6" />
-            </div>
-            <div className="text-sm font-medium text-zinc-300">暂无匹配的 Agent</div>
-            <p className="text-xs text-zinc-500">点击右上角「新建 Agent」创建你的第一个 DeepAgent，或调整筛选条件。</p>
-          </div>
-        )}
-      </div>
-
-      {/* Inline SSE Debug Drawer (when clicking any Agent card) */}
-      {activeAgent && (
-        <div className="bg-zinc-900/80 border border-indigo-500/40 rounded-2xl p-5 space-y-3 shadow-xl">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-semibold text-indigo-300 flex items-center gap-2">
-              <Terminal className="w-4 h-4" /> 快速 SSE 事件调试 — {activeAgent.name}
-            </div>
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-zinc-400">运行模式:</span>
-              <select
-                className="bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1 text-xs text-zinc-200"
-                value={runMode}
-                onChange={(e) => setRunMode(e.target.value as "draft" | "published")}
-              >
-                <option value="published">线上发布版 (published)</option>
-                <option value="draft">草稿调试态 (draft)</option>
-              </select>
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <input
-              className="flex-1 bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none"
-              placeholder="输入测试消息，实时查看底层原始 SSE 事件流..."
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && runAgentStream()}
-            />
-            <button
-              disabled={running}
-              onClick={runAgentStream}
-              className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-2 rounded-xl text-xs font-semibold text-white transition"
-            >
-              <Play className="w-3.5 h-3.5" /> {running ? "运行中..." : "发送调试"}
-            </button>
-          </div>
-          {streamLog && (
-            <pre className="bg-zinc-950 border border-zinc-800 rounded-xl p-3.5 text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-64">
-              {streamLog}
-            </pre>
           )}
-        </div>
-      )}
         </>
       )}
 
       {/* Modal 1: Create Agent */}
       <Modal
         open={showCreateModal}
-        title="新建 Agent"
-        subtitle="配置基础属性、默认模型与代码执行沙箱，创建后可随时挂载 Skills / Tools / MCP"
+        title={tr("新建 Agent", "New Agent")}
+        subtitle={tr(
+          "配置基础属性、默认模型与代码执行沙箱，创建后可随时挂载 Skills / Tools / MCP",
+          "Configure basic properties, default model, and sandbox policy; bind Skills / Tools / MCP anytime after creation",
+        )}
         maxWidth="max-w-2xl"
         onClose={() => setShowCreateModal(false)}
       >
         <form onSubmit={handleCreateAgent} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5">Slug（唯一标识）</label>
-              <input required className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm font-mono text-white focus:outline-none" placeholder="sre-oncall-agent" value={cSlug} onChange={(e) => setCSlug(e.target.value)} />
+              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                {tr("Slug（唯一标识）", "Slug (Unique Identifier)")}
+              </label>
+              <input
+                required
+                className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm font-mono text-white focus:outline-none"
+                placeholder="sre-oncall-agent"
+                value={cSlug}
+                onChange={(e) => setCSlug(e.target.value)}
+              />
             </div>
             <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5">Agent 名称</label>
-              <input required className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none" placeholder="SRE 告警排障助手" value={cName} onChange={(e) => setCName(e.target.value)} />
+              <label className="block text-xs font-medium text-zinc-400 mb-1.5">{tr("Agent 名称", "Agent Name")}</label>
+              <input
+                required
+                className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none"
+                placeholder={tr("SRE 告警排障助手", "SRE On-call Assistant")}
+                value={cName}
+                onChange={(e) => setCName(e.target.value)}
+              />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5">默认逻辑模型</label>
-              <select className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none" value={cModelId} onChange={(e) => setCModelId(e.target.value)}>
-                <option value="">暂不绑定（Dry-Run 模拟模式）</option>
+              <label className="block text-xs font-medium text-zinc-400 mb-1.5">{tr("默认逻辑模型", "Default Model")}</label>
+              <select
+                className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none"
+                value={cModelId}
+                onChange={(e) => setCModelId(e.target.value)}
+              >
+                <option value="">{tr("暂不绑定（Dry-Run 模拟模式）", "Unbound (Dry-Run simulation mode)")}</option>
                 {models.map((m) => (
-                  <option key={m.id} value={m.id}>{m.display_name} ({m.alias})</option>
+                  <option key={m.id} value={m.id}>
+                    {m.display_name} ({m.alias})
+                  </option>
                 ))}
               </select>
             </div>
             {isPlatformAdmin && (
               <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">作用域</label>
-                <select className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none" value={cScope} onChange={(e) => setCScope(e.target.value)}>
-                  <option value="tenant">租户私有 (tenant)</option>
-                  <option value="global">全局共享 / 模板 (global)</option>
+                <label className="block text-xs font-medium text-zinc-400 mb-1.5">{tr("作用域", "Scope")}</label>
+                <select
+                  className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none"
+                  value={cScope}
+                  onChange={(e) => setCScope(e.target.value)}
+                >
+                  <option value="tenant">{tr("租户私有 (tenant)", "Tenant Private (tenant)")}</option>
+                  <option value="global">{tr("全局共享 / 模板 (global)", "Global Shared / Template (global)")}</option>
                 </select>
               </div>
             )}
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">简介描述（可选）</label>
-            <input className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none" placeholder="一句话说明这个 Agent 擅长解决什么问题..." value={cDesc} onChange={(e) => setCDesc(e.target.value)} />
+            <label className="block text-xs font-medium text-zinc-400 mb-1.5">{tr("简介描述（可选）", "Description (Optional)")}</label>
+            <input
+              className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none"
+              placeholder={tr("一句话说明这个 Agent 擅长解决什么问题...", "Briefly describe what this agent specializes in...")}
+              value={cDesc}
+              onChange={(e) => setCDesc(e.target.value)}
+            />
           </div>
 
           <div>
             <label className="block text-xs font-medium text-zinc-400 mb-1.5">System Prompt</label>
-            <textarea rows={4} className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-xs font-mono text-zinc-100 focus:outline-none leading-relaxed" value={cPrompt} onChange={(e) => setCPrompt(e.target.value)} />
+            <textarea
+              rows={4}
+              className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-xs font-mono text-zinc-100 focus:outline-none leading-relaxed"
+              value={cPrompt}
+              onChange={(e) => setCPrompt(e.target.value)}
+            />
           </div>
 
           {/* Dedicated Clean Sandbox Toggle Card */}
           <SandboxConfigCard value={cSandbox} onChange={setCSandbox} />
 
           <div className="flex justify-end gap-2 pt-2 border-t border-zinc-800">
-            <button type="button" onClick={() => setShowCreateModal(false)} className="px-4 py-2 text-xs rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200">取消</button>
-            <button type="submit" className="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white">创建 Agent</button>
+            <button type="button" onClick={() => setShowCreateModal(false)} className="px-4 py-2 text-xs rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200">
+              {tr("取消", "Cancel")}
+            </button>
+            <button type="submit" className="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white">
+              {tr("创建 Agent", "Create Agent")}
+            </button>
           </div>
         </form>
       </Modal>
@@ -1290,8 +1397,11 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
       {/* Modal 2: Orchestration & Bindings (Clean 2-Tab Layout) */}
       <Modal
         open={Boolean(editAgent)}
-        title={`Agent 编排工作台 — ${editAgent?.name || ""}`}
-        subtitle="编辑草稿配置与能力挂载，保存后前往「发布 / 回滚」即可生成不可变线上版本"
+        title={tr(`Agent 编排工作台 — ${editAgent?.name || ""}`, `Agent Orchestration — ${editAgent?.name || ""}`)}
+        subtitle={tr(
+          "编辑草稿配置与能力挂载，保存后前往「发布 / 回滚」即可生成不可变线上版本",
+          "Edit draft config and capability bindings; publish a release afterwards to push live",
+        )}
         maxWidth="max-w-3xl"
         onClose={() => setEditAgent(null)}
       >
@@ -1305,7 +1415,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                 editTab === "base" ? "bg-indigo-600 text-white shadow-sm" : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              <Shield className="w-3.5 h-3.5" /> 基础配置与沙箱策略
+              <Shield className="w-3.5 h-3.5" /> {tr("基础配置与沙箱策略", "Base Config & Sandbox")}
             </button>
             <button
               type="button"
@@ -1314,22 +1424,28 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                 editTab === "bindings" ? "bg-indigo-600 text-white shadow-sm" : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5" /> 能力挂载（{Object.keys(skillConfigs).length + Object.keys(toolConfigs).length + Object.keys(mcpConfigs).length} 已选）
+              <Sparkles className="w-3.5 h-3.5" />{" "}
+              {tr(
+                `能力挂载（${Object.keys(skillConfigs).length + Object.keys(toolConfigs).length + Object.keys(mcpConfigs).length} 已选）`,
+                `Capabilities (${Object.keys(skillConfigs).length + Object.keys(toolConfigs).length + Object.keys(mcpConfigs).length} selected)`,
+              )}
             </button>
           </div>
 
           {editTab === "base" && (
             <div className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">默认逻辑模型</label>
+                <label className="block text-xs font-medium text-zinc-400 mb-1.5">{tr("默认逻辑模型", "Default Model")}</label>
                 <select
                   className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-sm text-zinc-100 focus:outline-none"
                   value={eModelId}
                   onChange={(e) => setEModelId(e.target.value)}
                 >
-                  <option value="">未绑定（Dry-Run 模拟模式）</option>
+                  <option value="">{tr("未绑定（Dry-Run 模拟模式）", "Unbound (Dry-Run simulation)")}</option>
                   {models.map((m) => (
-                    <option key={m.id} value={m.id}>{m.display_name} ({m.alias})</option>
+                    <option key={m.id} value={m.id}>
+                      {m.display_name} ({m.alias})
+                    </option>
                   ))}
                 </select>
               </div>
@@ -1354,7 +1470,9 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
               {/* Skills (with Version Pinning) */}
               <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-amber-300 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> Skills</span>
+                  <span className="flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" /> Skills
+                  </span>
                   <span className="text-[10px] bg-amber-500/15 px-2 py-0.5 rounded-full">{Object.keys(skillConfigs).length}</span>
                 </div>
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
@@ -1377,9 +1495,15 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-medium text-zinc-100 truncate">{s.name}</div>
-                            <div className="text-[10px] text-zinc-500 mt-0.5">{s.kind} · {s.scope}</div>
+                            <div className="text-[10px] text-zinc-500 mt-0.5">
+                              {s.kind} · {s.scope}
+                            </div>
                           </div>
-                          <span className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${checked ? "bg-amber-500 border-amber-400 text-zinc-950" : "border-zinc-700"}`}>
+                          <span
+                            className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${
+                              checked ? "bg-amber-500 border-amber-400 text-zinc-950" : "border-zinc-700"
+                            }`}
+                          >
                             {checked && <Check className="w-3 h-3 stroke-[3]" />}
                           </span>
                         </div>
@@ -1395,10 +1519,10 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                                 }))
                               }
                             >
-                              <option value="">自动跟随最新 published 版</option>
+                              <option value="">{tr("自动跟随最新 published 版", "Auto-follow latest active version")}</option>
                               {vers.map((v: any) => (
                                 <option key={v.id} value={v.id}>
-                                  锁定 #{v.version_number} ({v.version_label})
+                                  {tr(`锁定 #${v.version_number} (${v.version_label})`, `Pin #${v.version_number} (${v.version_label})`)}
                                 </option>
                               ))}
                             </select>
@@ -1407,14 +1531,18 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                       </div>
                     );
                   })}
-                  {skills.length === 0 && <div className="text-[11px] text-zinc-600 text-center py-6">暂无可用 Skill</div>}
+                  {skills.length === 0 && (
+                    <div className="text-[11px] text-zinc-600 text-center py-6">{tr("暂无可用 Skill", "No skills available")}</div>
+                  )}
                 </div>
               </div>
 
               {/* Custom Tools (with Per-Agent Approval Override) */}
               <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-indigo-300 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5"><Wrench className="w-3.5 h-3.5" /> 自定义 Tools</span>
+                  <span className="flex items-center gap-1.5">
+                    <Wrench className="w-3.5 h-3.5" /> {tr("自定义 Tools", "Custom Tools")}
+                  </span>
                   <span className="text-[10px] bg-indigo-500/15 px-2 py-0.5 rounded-full">{Object.keys(toolConfigs).length}</span>
                 </div>
                 <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
@@ -1439,16 +1567,25 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-medium text-zinc-100 truncate">{t.display_name}</div>
-                            <div className="text-[10px] text-zinc-500 font-mono mt-0.5 truncate">{t.tool_type} · {t.name}</div>
+                            <div className="text-[10px] text-zinc-500 font-mono mt-0.5 truncate">
+                              {t.tool_type} · {t.name}
+                            </div>
                           </div>
-                          <span className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${checked ? "bg-indigo-500 border-indigo-400 text-white" : "border-zinc-700"}`}>
+                          <span
+                            className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${
+                              checked ? "bg-indigo-500 border-indigo-400 text-white" : "border-zinc-700"
+                            }`}
+                          >
                             {checked && <Check className="w-3 h-3 stroke-[3]" />}
                           </span>
                         </div>
                         {checked && (
                           <div className="pt-1.5 border-t border-indigo-500/20 flex items-center justify-between text-[10px]">
                             <span className="text-zinc-400">
-                              执行前人工审批{cfg.require_approval_override === null ? "（继承工具默认）" : "（已覆盖）"}
+                              {tr("执行前人工审批", "HITL Approval")}
+                              {cfg.require_approval_override === null
+                                ? tr("（继承工具默认）", " (default)")
+                                : tr("（已覆盖）", " (override)")}
                             </span>
                             <button
                               type="button"
@@ -1460,21 +1597,25 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                               }`}
                             >
                               <Shield className="w-3 h-3" />
-                              {effectiveApproval ? "需审批" : "直接执行"}
+                              {effectiveApproval ? tr("需审批", "Required") : tr("直接执行", "Auto")}
                             </button>
                           </div>
                         )}
                       </div>
                     );
                   })}
-                  {tools.length === 0 && <div className="text-[11px] text-zinc-600 text-center py-6">暂无可用 Tool</div>}
+                  {tools.length === 0 && (
+                    <div className="text-[11px] text-zinc-600 text-center py-6">{tr("暂无可用 Tool", "No tools available")}</div>
+                  )}
                 </div>
               </div>
 
               {/* MCP Servers (with Per-Tool Whitelist & Approval Flag) */}
               <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-emerald-300 flex items-center justify-between">
-                  <span className="flex items-center gap-1.5"><Server className="w-3.5 h-3.5" /> MCP Servers</span>
+                  <span className="flex items-center gap-1.5">
+                    <Server className="w-3.5 h-3.5" /> MCP Servers
+                  </span>
                   <span className="text-[10px] bg-emerald-500/15 px-2 py-0.5 rounded-full">{Object.keys(mcpConfigs).length}</span>
                 </div>
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
@@ -1502,7 +1643,11 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                               {m.transport} · {cachedList.length} tools
                             </div>
                           </div>
-                          <span className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${checked ? "bg-emerald-500 border-emerald-400 text-zinc-950" : "border-zinc-700"}`}>
+                          <span
+                            className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${
+                              checked ? "bg-emerald-500 border-emerald-400 text-zinc-950" : "border-zinc-700"
+                            }`}
+                          >
                             {checked && <Check className="w-3 h-3 stroke-[3]" />}
                           </span>
                         </div>
@@ -1513,8 +1658,11 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                             <div className="flex items-center justify-between text-[10px]">
                               <span className="text-zinc-400">
                                 {cfg.allowed_tools === null
-                                  ? `全部工具 (${allNames.length})`
-                                  : `已选白名单 (${cfg.allowed_tools.length}/${allNames.length})`}
+                                  ? tr(`全部工具 (${allNames.length})`, `All tools (${allNames.length})`)
+                                  : tr(
+                                      `已选白名单 (${cfg.allowed_tools.length}/${allNames.length})`,
+                                      `Allowlist (${cfg.allowed_tools.length}/${allNames.length})`,
+                                    )}
                               </span>
                               {allNames.length > 0 && (
                                 <button
@@ -1530,14 +1678,14 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                                   }
                                   className="text-emerald-300 hover:underline"
                                 >
-                                  {cfg.allowed_tools === null ? "改为手动勾选" : "恢复全选"}
+                                  {cfg.allowed_tools === null ? tr("改为手动勾选", "Custom select") : tr("恢复全选", "Select all")}
                                 </button>
                               )}
                             </div>
 
                             {cachedList.length === 0 ? (
                               <div className="text-[10px] text-zinc-500 italic">
-                                尚未同步工具，请先在「Tools & MCP」点击同步。
+                                {tr("尚未同步工具，请先在「MCP Hub」点击同步。", "No tools synced yet. Sync this server in MCP Hub first.")}
                               </div>
                             ) : (
                               <div className="space-y-1 max-h-36 overflow-y-auto">
@@ -1574,7 +1722,11 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                                             ? "text-amber-400 bg-amber-500/15"
                                             : "text-zinc-600 hover:text-zinc-300"
                                         }`}
-                                        title={needApproval ? "已标记需人工审批 (点击取消)" : "标记为高危工具需人工审批"}
+                                        title={
+                                          needApproval
+                                            ? tr("已标记需人工审批 (点击取消)", "HITL approval required (click to disable)")
+                                            : tr("标记为高危工具需人工审批", "Mark tool as requiring HITL approval")
+                                        }
                                       >
                                         <ShieldAlert className="w-3 h-3" />
                                       </button>
@@ -1588,16 +1740,20 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                       </div>
                     );
                   })}
-                  {mcps.length === 0 && <div className="text-[11px] text-zinc-600 text-center py-6">暂无可用 MCP</div>}
+                  {mcps.length === 0 && (
+                    <div className="text-[11px] text-zinc-600 text-center py-6">{tr("暂无可用 MCP", "No MCP servers available")}</div>
+                  )}
                 </div>
               </div>
             </div>
           )}
 
           <div className="flex justify-end gap-2 pt-3 border-t border-zinc-800">
-            <button type="button" onClick={() => setEditAgent(null)} className="px-4 py-2 text-xs rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200">取消</button>
+            <button type="button" onClick={() => setEditAgent(null)} className="px-4 py-2 text-xs rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200">
+              {tr("取消", "Cancel")}
+            </button>
             <button disabled={savingConfig} type="submit" className="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white">
-              {savingConfig ? "保存中..." : "保存草稿编排"}
+              {savingConfig ? tr("保存中...", "Saving...") : tr("保存草稿编排", "Save Draft")}
             </button>
           </div>
         </form>
@@ -1606,29 +1762,45 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
       {/* Modal 3: Publish & Version Rollback */}
       <Modal
         open={Boolean(versionAgent)}
-        title={`Agent 版本发布与回滚 — ${versionAgent?.name || ""}`}
-        subtitle="每次发布固化完整不可变快照（含 Prompt、Model、Sandbox 与 Skills/Tools/MCP 绑定），并关联 Trace 便于版本对比"
+        title={tr(`Agent 版本发布与回滚 — ${versionAgent?.name || ""}`, `Publish & Rollback — ${versionAgent?.name || ""}`)}
+        subtitle={tr(
+          "每次发布固化完整不可变快照（含 Prompt、Model、Sandbox 与 Skills/Tools/MCP 绑定），并关联 Trace 便于版本对比",
+          "Each release freezes an immutable snapshot (Prompt, Model, Sandbox, and bindings) linked to Traces for auditing",
+        )}
         maxWidth="max-w-2xl"
         onClose={() => setVersionAgent(null)}
       >
         <div className="space-y-5">
           <form onSubmit={handlePublishVersion} className="bg-zinc-950 border border-zinc-800 rounded-2xl p-4 space-y-3">
             <div className="text-xs font-semibold text-indigo-300 flex items-center gap-1.5">
-              <Rocket className="w-3.5 h-3.5" /> 将当前草稿发布为新不可变版本
+              <Rocket className="w-3.5 h-3.5" /> {tr("将当前草稿发布为新不可变版本", "Publish Current Draft as Immutable Version")}
             </div>
             <div className="grid grid-cols-3 gap-2.5">
-              <input required className="bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white" placeholder="版本标签如 v1.0" value={pubLabel} onChange={(e) => setPubLabel(e.target.value)} />
-              <input className="col-span-2 bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white" placeholder="发布说明 (Changelog)" value={pubLog} onChange={(e) => setPubLog(e.target.value)} />
+              <input
+                required
+                className="bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white"
+                placeholder={tr("版本标签如 v1.0", "Label e.g. v1.0")}
+                value={pubLabel}
+                onChange={(e) => setPubLabel(e.target.value)}
+              />
+              <input
+                className="col-span-2 bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white"
+                placeholder={tr("发布说明 (Changelog)", "Release notes (Changelog)")}
+                value={pubLog}
+                onChange={(e) => setPubLog(e.target.value)}
+              />
             </div>
             <div className="flex justify-end">
               <button disabled={publishing} type="submit" className="bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold px-4 py-2 rounded-xl text-white">
-                {publishing ? "发布中..." : "立即发布快照"}
+                {publishing ? tr("发布中...", "Publishing...") : tr("立即发布快照", "Publish Snapshot")}
               </button>
             </div>
           </form>
 
           <div className="space-y-2">
-            <div className="text-xs font-medium text-zinc-400">历史发布快照 ({versionsData.items.length})</div>
+            <div className="text-xs font-medium text-zinc-400">
+              {tr("历史发布快照", "Release Snapshots")} ({versionsData.items.length})
+            </div>
             {versionsData.items.map((v) => {
               const isActive = v.id === versionsData.published_version_id;
               return (
@@ -1640,10 +1812,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                 >
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 text-xs font-medium">
-                      <span className="text-white">#{v.version_number} ({v.version_label})</span>
+                      <span className="text-white">
+                        #{v.version_number} ({v.version_label})
+                      </span>
                       {isActive && (
                         <span className="text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-full">
-                          当前线上生效
+                          {tr("当前线上生效", "Live Active")}
                         </span>
                       )}
                       <span className="text-[10px] text-zinc-500 font-mono">{v.harness_type}</span>
@@ -1658,30 +1832,38 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                       onClick={() => handleRollback(v.id)}
                       className="flex items-center gap-1 text-xs bg-zinc-800 hover:bg-indigo-600 px-3 py-1.5 rounded-xl shrink-0 transition"
                     >
-                      <RotateCcw className="w-3 h-3" /> 回滚此版
+                      <RotateCcw className="w-3 h-3" /> {tr("回滚此版", "Rollback")}
                     </button>
                   )}
                 </div>
               );
             })}
             {versionsData.items.length === 0 && (
-              <div className="text-xs text-zinc-500 text-center py-4">尚未发布过任何版本，可在上方发布第一个快照。</div>
+              <div className="text-xs text-zinc-500 text-center py-4">
+                {tr("尚未发布过任何版本，可在上方发布第一个快照。", "No releases yet. Publish your first snapshot above.")}
+              </div>
             )}
           </div>
         </div>
       </Modal>
       <ConfirmModal
         open={Boolean(confirmDeleteAgent)}
-        title="归档删除 Agent"
-        description={`确定要删除 Agent「${confirmDeleteAgent?.name || ""}」吗？历史 Trace 与计费审计记录将完整保留。`}
+        title={tr("归档删除 Agent", "Archive Agent")}
+        description={tr(
+          `确定要删除 Agent「${confirmDeleteAgent?.name || ""}」吗？历史 Trace 与计费审计记录将完整保留。`,
+          `Are you sure you want to archive "${confirmDeleteAgent?.name || ""}"? Historical traces and billing records will be preserved.`,
+        )}
         onConfirm={executeDeleteAgent}
         onCancel={() => setConfirmDeleteAgent(null)}
       />
       <ConfirmModal
         open={Boolean(confirmForkAgent)}
-        title="克隆 / Fork Agent"
-        description={`确定要克隆 Agent「${confirmForkAgent?.name || ""}」为新的租户 Agent 吗？将复制其系统提示词、沙箱策略与能力绑定配置。`}
-        confirmText="确认克隆"
+        title={tr("克隆 / Fork Agent", "Fork Agent")}
+        description={tr(
+          `确定要克隆 Agent「${confirmForkAgent?.name || ""}」为新的租户 Agent 吗？将复制其系统提示词、沙箱策略与能力绑定配置。`,
+          `Fork "${confirmForkAgent?.name || ""}" into a new tenant agent? System prompt, sandbox policy, and bindings will be cloned.`,
+        )}
+        confirmText={tr("确认克隆", "Fork Agent")}
         danger={false}
         onConfirm={executeForkAgent}
         onCancel={() => setConfirmForkAgent(null)}

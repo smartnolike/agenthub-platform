@@ -45,8 +45,8 @@
 | Method | Endpoint | 说明 | 权限要求 |
 | :--- | :--- | :--- | :--- |
 | `POST` | `/auth/login` | 邮箱密码登录，返回 Access Token + 下发 HttpOnly Refresh Cookie | Public |
-| `POST` | `/auth/refresh` | 使用 Refresh Cookie 换取新 Access Token | Cookie |
-| `POST` | `/auth/logout` | 吊销 Redis 中的 Refresh Token | Authenticated |
+| `POST` | `/auth/refresh` | 使用 HttpOnly Refresh Cookie 换取新 Access Token（强校验 `type == "refresh"` 与 Redis `refresh:{jti}`；前端单飞自动静默续期并透明重放 JSON/SSE/下载请求） | Cookie |
+| `POST` | `/auth/logout` | 吊销 Redis 中的 Refresh Token 并清除 Refresh Cookie（前端退出登录自动调用） | Cookie / Authenticated |
 | `GET` | `/auth/me` | 获取当前用户信息及所属租户/角色列表 | Authenticated |
 | `GET/POST` | `/tenants` | 租户列表 / 创建租户 | `platform_admin` |
 | `GET/POST/DELETE` | `/tenants/{id}/members` (`DELETE /tenants/{id}/members/{uid}`) | 租户成员列表、添加/分配 RBAC 角色与移除 | `tenant_admin` |

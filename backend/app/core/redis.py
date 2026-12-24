@@ -1,3 +1,4 @@
+import asyncio
 import time
 from typing import Any
 
@@ -48,17 +49,21 @@ class InMemoryCache:
 
 
 _redis_client: Redis | InMemoryCache | None = None
+_redis_loop: asyncio.AbstractEventLoop | None = None
 
 
 async def get_redis() -> Redis | InMemoryCache:
-    global _redis_client
-    if _redis_client is not None:
+    global _redis_client, _redis_loop
+    current_loop = asyncio.get_running_loop()
+    if _redis_client is not None and (_redis_loop is current_loop or isinstance(_redis_client, InMemoryCache)):
         return _redis_client
     settings = get_settings()
     try:
         client = Redis.from_url(settings.redis_url, decode_responses=True)
         await client.ping()
         _redis_client = client
+        _redis_loop = current_loop
     except Exception:
         _redis_client = InMemoryCache()
+        _redis_loop = current_loop
     return _redis_client

@@ -11,6 +11,7 @@ import {
 import { Modal } from "../../components/Modal";
 import { Toast } from "../../components/Toast";
 import { apiFetch } from "../../lib/api";
+import { useI18n } from "../../lib/i18n";
 
 interface BillingPanelProps {
   tenantId: string;
@@ -18,6 +19,7 @@ interface BillingPanelProps {
 }
 
 export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
+  const { tr } = useI18n();
   const [summary, setSummary] = useState<any>(null);
   const [quota, setQuota] = useState<any>(null);
   const [groupBy, setGroupBy] = useState<"model" | "agent">("model");
@@ -89,7 +91,7 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
         }),
       });
       setShowQuotaModal(false);
-      setNotice("租户配额与熔断策略已更新");
+      setNotice(tr("租户配额与熔断策略已更新", "Tenant quota and circuit-breaker policy updated"));
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -113,17 +115,20 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold text-white flex items-center gap-2">
-            <CreditCard className="w-5 h-5 text-emerald-400" /> 配额与计费中心
+            <CreditCard className="w-5 h-5 text-emerald-400" /> {tr("配额与计费中心", "Quotas & Billing")}
           </h2>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Redis 实时限流与月度预算硬熔断 · PostgreSQL 不可变账单流水与多维成本分账
+            {tr(
+              "Redis 实时限流与月度预算硬熔断 · PostgreSQL 不可变账单流水与多维成本分账",
+              "Real-time Redis rate limiting & monthly budget caps · Immutable PostgreSQL ledger & cost attribution",
+            )}
           </p>
         </div>
         <button
           onClick={() => setShowQuotaModal(true)}
           className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-medium px-3.5 py-2 rounded-xl transition"
         >
-          <Settings2 className="w-3.5 h-3.5" /> 配置配额策略
+          <Settings2 className="w-3.5 h-3.5" /> {tr("配置配额策略", "Configure Quotas")}
         </button>
       </div>
 
@@ -135,15 +140,17 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div className="md:col-span-2 bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs text-zinc-400">当月已用费用 / 月度预算（{summary.month}）</span>
+              <span className="text-xs text-zinc-400">
+                {tr(`当月已用费用 / 月度预算（${summary.month}）`, `Monthly Spend / Budget (${summary.month})`)}
+              </span>
               <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-300">
                 {quota?.hard_limit_enabled ? (
                   <>
-                    <ShieldCheck className="w-3 h-3 text-emerald-400" /> 硬熔断已开启
+                    <ShieldCheck className="w-3 h-3 text-emerald-400" /> {tr("硬熔断已开启", "Hard Limit On")}
                   </>
                 ) : (
                   <>
-                    <AlertTriangle className="w-3 h-3 text-amber-400" /> 仅告警不熔断
+                    <AlertTriangle className="w-3 h-3 text-amber-400" /> {tr("仅告警不熔断", "Soft Alert Only")}
                   </>
                 )}
               </span>
@@ -160,27 +167,37 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
             </div>
             {quota && (
               <div className="flex flex-wrap gap-3 text-[11px] text-zinc-500 pt-1">
-                <span>RPM 上限: <strong className="text-zinc-300">{quota.rpm_limit}/min</strong></span>
-                <span>最大并发 Run: <strong className="text-zinc-300">{quota.max_concurrent_runs}</strong></span>
-                <span>最大 Sandbox: <strong className="text-zinc-300">{quota.max_sandboxes}</strong></span>
+                <span>
+                  {tr("RPM 上限:", "RPM Limit:")} <strong className="text-zinc-300">{quota.rpm_limit}/min</strong>
+                </span>
+                <span>
+                  {tr("最大并发 Run:", "Max Concurrent Runs:")} <strong className="text-zinc-300">{quota.max_concurrent_runs}</strong>
+                </span>
+                <span>
+                  {tr("最大 Sandbox:", "Max Sandboxes:")} <strong className="text-zinc-300">{quota.max_sandboxes}</strong>
+                </span>
               </div>
             )}
           </div>
 
           <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 flex flex-col justify-between">
-            <div className="text-xs text-zinc-400">总调用次数</div>
+            <div className="text-xs text-zinc-400">{tr("总调用次数", "Total Requests")}</div>
             <div className="text-3xl font-semibold font-mono text-white mt-2">{summary.total_requests}</div>
-            <div className="text-[11px] text-zinc-500 mt-2">按 LLM Generation 实时计量</div>
+            <div className="text-[11px] text-zinc-500 mt-2">
+              {tr("按 LLM Generation 实时计量", "Metered per LLM generation in real time")}
+            </div>
           </div>
 
           <div className="bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 flex flex-col justify-between">
-            <div className="text-xs text-zinc-400">累计 Token (In / Out)</div>
+            <div className="text-xs text-zinc-400">{tr("累计 Token (In / Out)", "Total Tokens (In / Out)")}</div>
             <div className="text-xl font-semibold font-mono text-indigo-300 mt-2">
               {Number(summary.total_input_tokens || 0).toLocaleString()}
               <span className="text-zinc-600"> / </span>
               {Number(summary.total_output_tokens || 0).toLocaleString()}
             </div>
-            <div className="text-[11px] text-zinc-500 mt-2">自动按模型单价核算成本</div>
+            <div className="text-[11px] text-zinc-500 mt-2">
+              {tr("自动按模型单价核算成本", "Automatically priced by model token rates")}
+            </div>
           </div>
         </div>
       )}
@@ -191,20 +208,20 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
         <div className="lg:col-span-5 bg-zinc-900/70 border border-zinc-800 rounded-2xl p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-indigo-400" /> 成本分账聚合
+              <BarChart3 className="w-4 h-4 text-indigo-400" /> {tr("成本分账聚合", "Cost Attribution")}
             </h3>
             <div className="flex bg-zinc-950 border border-zinc-800 rounded-lg p-0.5 text-[11px]">
               <button
                 onClick={() => setGroupBy("model")}
                 className={`px-2.5 py-1 rounded-md transition ${groupBy === "model" ? "bg-indigo-600 text-white" : "text-zinc-400"}`}
               >
-                按模型
+                {tr("按模型", "By Model")}
               </button>
               <button
                 onClick={() => setGroupBy("agent")}
                 className={`px-2.5 py-1 rounded-md transition ${groupBy === "agent" ? "bg-indigo-600 text-white" : "text-zinc-400"}`}
               >
-                按 Agent
+                {tr("按 Agent", "By Agent")}
               </button>
             </div>
           </div>
@@ -220,7 +237,7 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
                     </span>
                     <span className="font-mono text-emerald-400">
                       ${Number(item.total_cost_usd || 0).toFixed(5)}{" "}
-                      <span className="text-zinc-500">({item.requests}次)</span>
+                      <span className="text-zinc-500">({tr(`${item.requests}次`, `${item.requests} req`)})</span>
                     </span>
                   </div>
                   <div className="h-1.5 bg-zinc-950 rounded-full overflow-hidden">
@@ -230,7 +247,9 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
               );
             })}
             {breakdown.length === 0 && (
-              <div className="text-xs text-zinc-500 text-center py-8">暂无分账统计数据（需 tenant_admin 权限）</div>
+              <div className="text-xs text-zinc-500 text-center py-8">
+                {tr("暂无分账统计数据（需 tenant_admin 权限）", "No breakdown data yet (requires tenant_admin role)")}
+              </div>
             )}
           </div>
         </div>
@@ -239,17 +258,17 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
         <div className="lg:col-span-7 bg-zinc-900/70 border border-zinc-800 rounded-2xl overflow-hidden flex flex-col">
           <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
-              <Receipt className="w-4 h-4 text-amber-400" /> 不可变账单流水（最近 30 条）
+              <Receipt className="w-4 h-4 text-amber-400" /> {tr("不可变账单流水（最近 30 条）", "Immutable Usage Ledger (Latest 30)")}
             </h3>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-zinc-950/70 text-zinc-400 border-b border-zinc-800">
                 <tr>
-                  <th className="px-4 py-2.5">模型</th>
+                  <th className="px-4 py-2.5">{tr("模型", "Model")}</th>
                   <th className="px-4 py-2.5">Tokens (In/Out)</th>
-                  <th className="px-4 py-2.5">费用 (USD)</th>
-                  <th className="px-4 py-2.5 text-right">链路追踪</th>
+                  <th className="px-4 py-2.5">{tr("费用 (USD)", "Cost (USD)")}</th>
+                  <th className="px-4 py-2.5 text-right">{tr("链路追踪", "Trace")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/60">
@@ -275,7 +294,7 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
                 {ledger.length === 0 && (
                   <tr>
                     <td colSpan={4} className="px-4 py-8 text-center text-zinc-500">
-                      暂无账单流水记录
+                      {tr("暂无账单流水记录", "No ledger records yet")}
                     </td>
                   </tr>
                 )}
@@ -288,14 +307,19 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
       {/* Edit Quota Modal */}
       <Modal
         open={showQuotaModal}
-        title="配置租户配额与熔断策略"
-        subtitle="修改后实时生效，Redis 限流器与月度预算守卫将立即按新策略执行"
+        title={tr("配置租户配额与熔断策略", "Configure Tenant Quota & Limits")}
+        subtitle={tr(
+          "修改后实时生效，Redis 限流器与月度预算守卫将立即按新策略执行",
+          "Takes effect immediately for Redis rate limiters and monthly budget guards",
+        )}
         onClose={() => setShowQuotaModal(false)}
       >
         <form onSubmit={handleSaveQuota} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">月度费用预算上限 (USD)</label>
+              <label className="block text-xs text-zinc-400 mb-1">
+                {tr("月度费用预算上限 (USD)", "Monthly Budget Cap (USD)")}
+              </label>
               <input
                 type="number"
                 step="0.01"
@@ -307,7 +331,9 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
               />
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">软告警阈值 (0.0 ~ 1.0)</label>
+              <label className="block text-xs text-zinc-400 mb-1">
+                {tr("软告警阈值 (0.0 ~ 1.0)", "Soft Alert Ratio (0.0 ~ 1.0)")}
+              </label>
               <input
                 type="number"
                 step="0.05"
@@ -322,25 +348,50 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
           </div>
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">RPM 限流 (/分)</label>
-              <input type="number" min="1" className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white" value={qRpm} onChange={(e) => setQRpm(Number(e.target.value))} />
+              <label className="block text-xs text-zinc-400 mb-1">{tr("RPM 限流 (/分)", "RPM Limit (/min)")}</label>
+              <input
+                type="number"
+                min="1"
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white"
+                value={qRpm}
+                onChange={(e) => setQRpm(Number(e.target.value))}
+              />
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">最大并发 Run</label>
-              <input type="number" min="1" className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white" value={qConcurrent} onChange={(e) => setQConcurrent(Number(e.target.value))} />
+              <label className="block text-xs text-zinc-400 mb-1">{tr("最大并发 Run", "Max Concurrent Runs")}</label>
+              <input
+                type="number"
+                min="1"
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white"
+                value={qConcurrent}
+                onChange={(e) => setQConcurrent(Number(e.target.value))}
+              />
             </div>
             <div>
-              <label className="block text-xs text-zinc-400 mb-1">最大沙箱数</label>
-              <input type="number" min="1" className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white" value={qSandboxes} onChange={(e) => setQSandboxes(Number(e.target.value))} />
+              <label className="block text-xs text-zinc-400 mb-1">{tr("最大沙箱数", "Max Sandboxes")}</label>
+              <input
+                type="number"
+                min="1"
+                className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-white"
+                value={qSandboxes}
+                onChange={(e) => setQSandboxes(Number(e.target.value))}
+              />
             </div>
           </div>
           <label className="flex items-center gap-2 text-xs text-zinc-200 bg-zinc-950 border border-zinc-800 rounded-xl p-3 cursor-pointer">
             <input type="checkbox" checked={qHardLimit} onChange={(e) => setQHardLimit(e.target.checked)} />
-            开启月度预算硬熔断（达到 100% 预算上限时自动拦截新请求并返回 HTTP 429）
+            {tr(
+              "开启月度预算硬熔断（达到 100% 预算上限时自动拦截新请求并返回 HTTP 429）",
+              "Enable monthly budget hard limit (reject new runs with HTTP 429 at 100% budget)",
+            )}
           </label>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShowQuotaModal(false)} className="px-4 py-2 text-xs rounded-xl bg-zinc-800">取消</button>
-            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-xl bg-indigo-600 hover:bg-indigo-500">保存策略</button>
+            <button type="button" onClick={() => setShowQuotaModal(false)} className="px-4 py-2 text-xs rounded-xl bg-zinc-800">
+              {tr("取消", "Cancel")}
+            </button>
+            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-xl bg-indigo-600 hover:bg-indigo-500">
+              {tr("保存策略", "Save Policy")}
+            </button>
           </div>
         </form>
       </Modal>

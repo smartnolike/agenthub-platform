@@ -112,6 +112,9 @@ async def refresh_token(
     except Exception as exc:
         raise AppError("AUTH_UNAUTHORIZED", f"Invalid refresh token: {exc}", 401) from exc
 
+    if payload.get("type") != "refresh":
+        raise AppError("AUTH_UNAUTHORIZED", "Invalid refresh token type", 401)
+
     jti = payload.get("jti")
     redis = await get_redis()
     if not jti or not await redis.get(f"refresh:{jti}"):
