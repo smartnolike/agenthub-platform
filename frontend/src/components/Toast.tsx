@@ -19,7 +19,7 @@ export function Toast({ message, type = "success", onClose, durationMs = 3200 }:
 
   const isErr = type === "error";
   return (
-    <div className="fixed top-5 right-5 z-[60] max-w-sm animate-in fade-in slide-in-from-top-2 duration-200">
+    <div className="fixed bottom-5 right-5 z-[60] max-w-sm animate-in fade-in slide-in-from-bottom-2 duration-200">
       <div
         className={`flex items-center gap-2.5 px-4 py-3 rounded-xl border shadow-2xl backdrop-blur-md text-xs font-medium ${
           isErr

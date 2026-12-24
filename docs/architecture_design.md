@@ -345,7 +345,7 @@ agenthub-platform/
 │   │   ├── app/                        # 路由与全局 Layout (租户切换器、侧边栏)
 │   │   ├── features/
 │   │   │   ├── dashboard/              # 租户监控大盘 (KPI / 每日趋势柱图 / Top Agents / 模型分布 / 沙箱状态 / 实时 Trace 动态)
-│   │   │   ├── chat/                   # 沉浸式对话工作台 (Markdown/GFM/代码复制 / 停止生成 / 模型与思考级别切换 / 一键跳 Trace)
+│   │   │   ├── chat/                   # 沉浸式对话工作台 (Markdown/GFM/代码复制 / 停止生成 / 沙箱产物卡片与预览下载 / 三态主题)
 │   │   │   ├── agents/                 # Agent Hub、双 Tab 编排绑定、独立沙箱策略开关、模板 Fork、版本发布/回滚与软归档
 │   │   │   ├── skills/                 # Skill 市场 (纯指令 / 压缩包上传 / GitHub 导入与同步 / 文件预览 / 版本回滚)
 │   │   │   ├── tools/                  # 自定义 Tools (含在线试运行) 与 MCP 管理 (Streamable HTTP/SSE 同步)

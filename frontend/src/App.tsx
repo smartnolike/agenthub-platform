@@ -22,6 +22,7 @@ import { SkillsPanel } from "./features/skills/SkillsPanel";
 import { ToolsMcpPanel } from "./features/tools/ToolsMcpPanel";
 import { TracesPanel } from "./features/traces/TracesPanel";
 import { apiFetch, clearAuth, getAuth, setAuth } from "./lib/api";
+import { ThemeSwitcher } from "./lib/theme";
 
 type Tab = "dashboard" | "chat" | "agents" | "skills" | "tools" | "models" | "traces" | "billing" | "iam";
 
@@ -36,18 +37,28 @@ export default function App() {
   const [password, setPassword] = useState("Admin123!ChangeMe");
   const [error, setError] = useState("");
 
+  function handleLogout() {
+    clearAuth();
+    setToken("");
+    setTenantId("");
+    setMe(null);
+    setInspectTraceId(null);
+  }
+
   async function loadMe() {
     try {
       const data = await apiFetch("/auth/me");
       setMe(data);
-      if (!tenantId && data.tenants?.length > 0) {
-        const firstId = data.tenants[0].id;
-        setTenantId(firstId);
-        setAuth(token, firstId);
+      const tenants: any[] = data.tenants || [];
+      const currentTenantId = getAuth().tenantId || tenantId;
+      const validCurrent = tenants.find((t: any) => t.id === currentTenantId);
+      const nextTenantId = validCurrent ? validCurrent.id : tenants[0]?.id || "";
+      if (nextTenantId) {
+        setAuth(getAuth().token || token, nextTenantId);
       }
+      setTenantId(nextTenantId);
     } catch {
-      clearAuth();
-      setToken("");
+      handleLogout();
     }
   }
 
@@ -63,6 +74,8 @@ export default function App() {
         method: "POST",
         body: JSON.stringify({ email, password }),
       });
+      setTenantId("");
+      setMe(null);
       setAuth(res.access_token);
       setToken(res.access_token);
     } catch (err: any) {
@@ -73,6 +86,9 @@ export default function App() {
   if (!token) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-zinc-950 px-4 relative overflow-hidden">
+        <div className="absolute top-5 right-5 z-10">
+          <ThemeSwitcher />
+        </div>
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(99,102,241,0.16),_transparent_60%)] pointer-events-none" />
         <form
           onSubmit={handleLogin}
@@ -216,67 +232,78 @@ export default function App() {
           ))}
         </nav>
 
-        {/* User Footer */}
-        <div className="pt-3 mt-3 border-t border-zinc-800/80 flex items-center justify-between px-2">
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-zinc-200 truncate">{me?.display_name || "Admin"}</div>
-            <div className="text-[10px] text-zinc-500 truncate">{me?.email}</div>
+        {/* Theme Switcher & User Footer */}
+        <div className="pt-3 mt-3 border-t border-zinc-800/80 space-y-3 px-1">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[10px] font-semibold uppercase tracking-widest text-zinc-500">外观主题</span>
+            <ThemeSwitcher />
           </div>
-          <button
-            onClick={() => {
-              clearAuth();
-              setToken("");
-            }}
-            className="text-zinc-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-zinc-900 transition"
-            title="退出登录"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          <div className="flex items-center justify-between px-1">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-200 truncate">{me?.display_name || "Admin"}</div>
+              <div className="text-[10px] text-zinc-500 truncate">{me?.email}</div>
+            </div>
+            <button
+              onClick={handleLogout}
+              className="text-zinc-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-zinc-900 transition"
+              title="退出登录"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* Main Content */}
       <main className="flex-1 p-6 overflow-auto bg-[radial-gradient(ellipse_at_top_right,_rgba(99,102,241,0.06),_transparent_50%)]">
-        {tab === "dashboard" && (
-          <DashboardPanel
-            tenantId={tenantId}
-            onInspectTrace={(traceId) => {
-              setInspectTraceId(traceId);
-              setTab("traces");
-            }}
-            onNavigate={(nextTab) => setTab(nextTab)}
-          />
-        )}
-        {tab === "chat" && (
-          <ChatPanel
-            tenantId={tenantId}
-            onInspectTrace={(traceId) => {
-              setInspectTraceId(traceId);
-              setTab("traces");
-            }}
-          />
-        )}
-        {tab === "agents" && <AgentsPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
-        {tab === "skills" && <SkillsPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
-        {tab === "tools" && <ToolsMcpPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
-        {tab === "models" && <ModelsPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
-        {tab === "traces" && <TracesPanel tenantId={tenantId} initialTraceId={inspectTraceId} />}
-        {tab === "iam" && (
-          <IamPanel
-            tenantId={tenantId}
-            isPlatformAdmin={Boolean(me?.is_platform_admin)}
-            onTenantsChanged={loadMe}
-          />
-        )}
+        {!tenantId ? (
+          <div className="h-full flex items-center justify-center text-xs text-zinc-400">
+            {me ? "当前账号暂无可用租户空间" : "正在加载租户工作区..."}
+          </div>
+        ) : (
+          <>
+            {tab === "dashboard" && (
+              <DashboardPanel
+                tenantId={tenantId}
+                onInspectTrace={(traceId) => {
+                  setInspectTraceId(traceId);
+                  setTab("traces");
+                }}
+                onNavigate={(nextTab) => setTab(nextTab)}
+              />
+            )}
+            {tab === "chat" && (
+              <ChatPanel
+                tenantId={tenantId}
+                onInspectTrace={(traceId) => {
+                  setInspectTraceId(traceId);
+                  setTab("traces");
+                }}
+              />
+            )}
+            {tab === "agents" && <AgentsPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
+            {tab === "skills" && <SkillsPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
+            {tab === "tools" && <ToolsMcpPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
+            {tab === "models" && <ModelsPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
+            {tab === "traces" && <TracesPanel tenantId={tenantId} initialTraceId={inspectTraceId} />}
+            {tab === "iam" && (
+              <IamPanel
+                tenantId={tenantId}
+                isPlatformAdmin={Boolean(me?.is_platform_admin)}
+                onTenantsChanged={loadMe}
+              />
+            )}
 
-        {tab === "billing" && (
-          <BillingPanel
-            tenantId={tenantId}
-            onInspectTrace={(traceId) => {
-              setInspectTraceId(traceId);
-              setTab("traces");
-            }}
-          />
+            {tab === "billing" && (
+              <BillingPanel
+                tenantId={tenantId}
+                onInspectTrace={(traceId) => {
+                  setInspectTraceId(traceId);
+                  setTab("traces");
+                }}
+              />
+            )}
+          </>
         )}
       </main>
     </div>

@@ -5,13 +5,14 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db, get_session_factory, new_uuid, utcnow
 from app.core.exceptions import AppError
+from app.core.storage import get_storage
 from app.modules.agents.models import (
     Agent,
     AgentMcpBinding,
@@ -30,7 +31,7 @@ from app.modules.mcp.models import McpServer
 from app.modules.models.models import ModelConfig, ModelProvider
 from app.modules.models.spi import provider_registry
 from app.modules.observability.collector import trace_collector
-from app.modules.runtime.models import AgentRun, Thread, ThreadMessage
+from app.modules.runtime.models import AgentRun, Artifact, Thread, ThreadMessage
 from app.modules.runtime.spi import RunContext, harness_registry
 from app.modules.sandbox.manager import ThreadSandboxAccessor
 from app.modules.skills.models import Skill, SkillVersion
@@ -126,6 +127,7 @@ async def list_thread_messages(
                 "role": m.role,
                 "content": m.content,
                 "steps": m.steps,
+                "artifacts": m.artifacts,
                 "trace_id": str(m.trace_id) if m.trace_id else None,
                 "usage": m.usage,
                 "latency_ms": m.latency_ms,
@@ -148,6 +150,52 @@ async def delete_thread(
     thread.status = "archived"
     await db.commit()
     return {"status": "archived"}
+
+
+@router.get("/threads/{thread_id}/artifacts")
+async def list_thread_artifacts(
+    thread_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("member")),
+    db: AsyncSession = Depends(get_db),
+):
+    thread = await db.get(Thread, thread_id)
+    if not thread or thread.tenant_id != ctx.tenant_id:
+        raise AppError("RESOURCE_NOT_FOUND", "Thread not found", 404)
+    rows = (
+        await db.execute(select(Artifact).where(Artifact.thread_id == thread.id).order_by(Artifact.created_at.desc()))
+    ).scalars().all()
+    return {
+        "items": [
+            {
+                "id": str(a.id),
+                "filename": a.filename,
+                "mime_type": a.mime_type,
+                "size_bytes": a.size_bytes,
+                "description": a.description,
+                "download_url": f"/api/v1/artifacts/{a.id}/download",
+                "created_at": a.created_at,
+            }
+            for a in rows
+        ]
+    }
+
+
+@router.get("/artifacts/{artifact_id}/download")
+async def download_artifact(
+    artifact_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("member")),
+    db: AsyncSession = Depends(get_db),
+):
+    art = await db.get(Artifact, artifact_id)
+    if not art or art.tenant_id != ctx.tenant_id:
+        raise AppError("RESOURCE_NOT_FOUND", "Artifact not found", 404)
+    data = await get_storage().get_bytes(art.storage_uri)
+    disposition = "inline" if art.mime_type.startswith("image/") else "attachment"
+    return Response(
+        content=data,
+        media_type=art.mime_type,
+        headers={"Content-Disposition": f'{disposition}; filename="{art.filename}"'},
+    )
 
 
 @router.post("/agents/{agent_id}/runs/stream")
@@ -216,7 +264,9 @@ async def stream_agent_run(
                 model_binding = {
                     "model_config_id": str(m_cfg.id),
                     "provider_type": prov.provider_type,
+                    "provider_name": prov.name,
                     "model_id": m_cfg.model_id,
+                    "default_params": m_cfg.default_params or {},
                     "input_price_per_1m": m_cfg.input_price_per_1m,
                     "output_price_per_1m": m_cfg.output_price_per_1m,
                     "chat_model": chat_model,
@@ -365,6 +415,7 @@ async def stream_agent_run(
         total_out = 0
         output_chunks: list[str] = []
         recorded_steps: list[dict[str, Any]] = []
+        recorded_artifacts: list[dict[str, Any]] = []
 
         trace_collector.emit(
             {
@@ -380,6 +431,19 @@ async def stream_agent_run(
                 "harness_type": harness_type,
                 "name": f"{agent.name} ({version.version_label if version else 'draft'})",
                 "input_preview": body.input.message,
+                "tags": [harness_type, body.mode, model_binding["provider_type"] if model_binding else "dry-run"],
+                "metadata": {
+                    "agent.name": agent.name,
+                    "agent.version": version.version_label if version else "draft",
+                    "run.mode": body.mode,
+                    "reasoning_effort": body.reasoning_effort,
+                    "model.id": model_binding["model_id"] if model_binding else "dry-run",
+                    "model.provider": model_binding.get("provider_name") or model_binding["provider_type"] if model_binding else "dry-run",
+                    "skills.inline_count": len(inline_skills),
+                    "skills.progressive_count": len(progressive_skills),
+                    "tools.count": len(resolved_tools),
+                    "sandbox.enabled": bool(sandbox_policy.get("enabled")),
+                },
             }
         )
 
@@ -401,6 +465,8 @@ async def stream_agent_run(
                 seq += 1
                 if ev.event_type == "llm.delta" and ev.payload.get("delta"):
                     output_chunks.append(str(ev.payload["delta"]))
+                elif ev.event_type == "artifact.created":
+                    recorded_artifacts.append(ev.payload)
                 elif ev.event_type in ("tool.started", "tool.completed", "skill.loaded", "subagent.spawned"):
                     recorded_steps.append({"type": ev.event_type, **ev.payload})
                 if ev.usage:
@@ -415,6 +481,27 @@ async def stream_agent_run(
                     "subagent.completed": "subagent",
                 }
                 if ev.event_type in span_type_map:
+                    resolved_span_type = ev.payload.get("span_type") or span_type_map[ev.event_type]
+                    base_attrs: dict[str, Any] = {
+                        "agent.name": agent.name,
+                        "agent.version": version.version_label if version else "draft",
+                        "run.mode": body.mode,
+                        "harness.type": harness_type,
+                        "reasoning_effort": body.reasoning_effort,
+                        "thread.id": str(thread.id),
+                        "run.id": str(run.id),
+                        "gen_ai.system": model_binding["provider_type"] if model_binding else "dry-run",
+                    }
+                    if model_binding and resolved_span_type == "llm_generation":
+                        if model_binding.get("provider_name"):
+                            base_attrs["model.provider_name"] = model_binding["provider_name"]
+                        base_attrs["pricing.input_per_1m_usd"] = float(model_binding["input_price_per_1m"])
+                        base_attrs["pricing.output_per_1m_usd"] = float(model_binding["output_price_per_1m"])
+                        for pk, pv in (model_binding.get("default_params") or {}).items():
+                            if pv is not None:
+                                base_attrs[f"gen_ai.request.{pk}"] = pv
+                    merged_attrs = {**base_attrs, **(ev.payload.get("attributes") or {})}
+
                     trace_collector.emit(
                         {
                             "kind": "span",
@@ -424,12 +511,13 @@ async def stream_agent_run(
                             "user_id": str(ctx.user_id),
                             "agent_id": str(agent.id),
                             "parent_span_id": ev.parent_span_id,
-                            "span_type": span_type_map[ev.event_type],
+                            "span_type": resolved_span_type,
                             "name": ev.payload.get("name")
                             or ev.payload.get("model_name")
                             or ev.payload.get("tool_name")
                             or ev.payload.get("skill_slug")
                             or ev.event_type,
+                            "status": ev.payload.get("status", "ok"),
                             "model_name": ev.payload.get("model_name"),
                             "model_config_id": model_binding["model_config_id"] if model_binding else None,
                             "provider_type": model_binding["provider_type"] if model_binding else "dry-run",
@@ -440,7 +528,9 @@ async def stream_agent_run(
                             "input_payload": ev.payload.get("input"),
                             "output_payload": ev.payload.get("output", ev.payload),
                             "latency_ms": ev.payload.get("latency_ms"),
-                            "attributes": {"reasoning_effort": body.reasoning_effort},
+                            "started_at": ev.payload.get("started_at"),
+                            "error_detail": ev.payload.get("error_detail"),
+                            "attributes": merged_attrs,
                         }
                     )
 
@@ -464,6 +554,7 @@ async def stream_agent_run(
                             role="assistant",
                             content=full_output or "(No text output)",
                             steps=recorded_steps,
+                            artifacts=recorded_artifacts,
                             trace_id=trace_id,
                             usage={"input_tokens": total_in, "output_tokens": total_out},
                             latency_ms=latency_ms,

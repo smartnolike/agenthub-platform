@@ -31,6 +31,7 @@ class RunContext(BaseModel):
     progressive_skills: list[dict[str, Any]] = []
     resolved_tools: list[Any] = []
     sandbox_manager: Any = None
+    published_artifacts: list[dict[str, Any]] = []
 
 
 class AgentHarness(Protocol):

@@ -1,12 +1,21 @@
 from contextlib import asynccontextmanager
 from typing import Any
 
-import httpx
+try:
+    import httpx2 as mcp_httpx
+except ImportError:
+    import httpx as mcp_httpx
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
 from app.core.exceptions import AppError
+
+
+def _format_exc(exc: BaseException) -> str:
+    if isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        return "; ".join(_format_exc(sub) for sub in exc.exceptions)
+    return str(exc) or exc.__class__.__name__
 
 
 def build_mcp_headers(auth_type: str, auth_config: dict[str, Any], secret: dict[str, Any]) -> dict[str, str]:
@@ -30,7 +39,7 @@ async def _open_mcp_session(
     if transport == "streamable_http":
         http_client = create_mcp_http_client(
             headers=headers or None,
-            timeout=httpx.Timeout(timeout_s, read=max(timeout_s, 60.0)),
+            timeout=mcp_httpx.Timeout(timeout_s, read=max(timeout_s, 60.0)),
         )
         async with http_client:
             async with streamable_http_client(endpoint_url, http_client=http_client) as streams:
@@ -70,14 +79,16 @@ async def discover_mcp_tools(
                 {
                     "name": t.name,
                     "description": t.description or "",
-                    "inputSchema": getattr(t, "inputSchema", None) or {"type": "object", "properties": {}},
+                    "inputSchema": getattr(t, "input_schema", None)
+                    or getattr(t, "inputSchema", None)
+                    or {"type": "object", "properties": {}},
                 }
                 for t in result.tools
             ]
     except AppError:
         raise
     except Exception as exc:
-        raise AppError("MCP_CONNECT_FAILED", f"Failed to sync MCP tools from {endpoint_url}: {exc}", 502) from exc
+        raise AppError("MCP_CONNECT_FAILED", f"Failed to sync MCP tools from {endpoint_url}: {_format_exc(exc)}", 502) from exc
 
 
 async def call_mcp_tool(
@@ -96,18 +107,20 @@ async def call_mcp_tool(
     try:
         async with _open_mcp_session(endpoint_url, transport, headers, timeout_s) as session:
             result = await session.call_tool(tool_name, arguments=arguments)
-            if getattr(result, "isError", False):
-                raise AppError("MCP_CONNECT_FAILED", f"MCP tool '{tool_name}' returned error: {result.content}", 502)
-            parts = []
-            for block in getattr(result, "content", []) or []:
-                if hasattr(block, "text"):
-                    parts.append(block.text)
-                elif hasattr(block, "model_dump"):
-                    parts.append(block.model_dump())
-                else:
-                    parts.append(str(block))
-            return parts[0] if len(parts) == 1 else parts
     except AppError:
         raise
     except Exception as exc:
-        raise AppError("MCP_CONNECT_FAILED", f"Failed to invoke MCP tool '{tool_name}': {exc}", 502) from exc
+        raise AppError("MCP_CONNECT_FAILED", f"Failed to invoke MCP tool '{tool_name}': {_format_exc(exc)}", 502) from exc
+
+    parts = []
+    for block in getattr(result, "content", []) or []:
+        if hasattr(block, "text"):
+            parts.append(block.text)
+        elif hasattr(block, "model_dump"):
+            parts.append(block.model_dump())
+        else:
+            parts.append(str(block))
+    content_out: Any = parts[0] if len(parts) == 1 else parts
+    if getattr(result, "is_error", False) or getattr(result, "isError", False):
+        return f"[MCP Tool Error] {content_out}"
+    return content_out

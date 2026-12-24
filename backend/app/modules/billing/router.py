@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.modules.agents.models import Agent
 from app.modules.billing.models import BillingMonthlyRollup, TenantQuota, UsageLedger
 from app.modules.billing.service import current_billing_month
 from app.modules.iam.deps import RequestContext, require_role
@@ -110,11 +111,24 @@ async def get_billing_breakdown(
         .group_by(col)
     )
     rows = (await db.execute(q)).all()
+
+    agent_names: dict[str, str] = {}
+    if group_by == "agent":
+        agent_ids = [r.group_key for r in rows if r.group_key is not None]
+        if agent_ids:
+            a_rows = (await db.execute(select(Agent.id, Agent.name).where(Agent.id.in_(agent_ids)))).all()
+            agent_names = {str(a.id): a.name for a in a_rows}
+
     return {
         "group_by": group_by,
         "items": [
             {
                 "key": str(r.group_key) if r.group_key is not None else "unknown",
+                "label": (
+                    agent_names.get(str(r.group_key), str(r.group_key))
+                    if group_by == "agent" and r.group_key is not None
+                    else (str(r.group_key) if r.group_key is not None else "unknown")
+                ),
                 "requests": r.requests,
                 "input_tokens": int(r.input_tokens or 0),
                 "output_tokens": int(r.output_tokens or 0),

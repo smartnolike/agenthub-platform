@@ -1,15 +1,129 @@
 import io
+import mimetypes
 import tarfile
 import time
+import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field, create_model
 
-from app.core.database import new_uuid
+from app.core.database import get_session_factory, new_uuid, utcnow
 from app.core.storage import get_storage
 from app.modules.runtime.checkpointer import get_checkpointer
+from app.modules.runtime.models import Artifact
 from app.modules.runtime.spi import AgentEvent, RunContext
+
+_LC_ROLE_MAP = {
+    "human": "user",
+    "ai": "assistant",
+    "system": "system",
+    "tool": "tool",
+    "function": "tool",
+}
+
+
+def _to_jsonable(obj: Any, depth: int = 0) -> Any:
+    if depth > 6:
+        return str(obj)
+    if obj is None or isinstance(obj, (bool, int, float, str)):
+        return obj
+    if isinstance(obj, dict):
+        return {str(k): _to_jsonable(v, depth + 1) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_to_jsonable(v, depth + 1) for v in obj]
+    if hasattr(obj, "model_dump"):
+        try:
+            return _to_jsonable(obj.model_dump(), depth + 1)
+        except Exception:
+            pass
+    if hasattr(obj, "dict"):
+        try:
+            return _to_jsonable(obj.dict(), depth + 1)
+        except Exception:
+            pass
+    return str(obj)
+
+
+def _extract_content(content: Any) -> Any:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        text_parts = []
+        for part in content:
+            if isinstance(part, str):
+                text_parts.append(part)
+            elif isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                text_parts.append(part["text"])
+        if text_parts and len(text_parts) == len(content):
+            return "\n".join(text_parts)
+        return _to_jsonable(content)
+    return _to_jsonable(content)
+
+
+def _serialize_message(msg: Any) -> dict[str, Any]:
+    if isinstance(msg, dict):
+        role = _LC_ROLE_MAP.get(str(msg.get("role") or msg.get("type") or "message"), str(msg.get("role") or msg.get("type") or "message"))
+        out: dict[str, Any] = {"role": role, "content": _extract_content(msg.get("content", ""))}
+        if msg.get("name"):
+            out["name"] = str(msg["name"])
+        if msg.get("tool_call_id"):
+            out["tool_call_id"] = str(msg["tool_call_id"])
+        if msg.get("tool_calls"):
+            out["tool_calls"] = _to_jsonable(msg["tool_calls"])
+        return out
+    if isinstance(msg, (tuple, list)) and len(msg) == 2:
+        role = _LC_ROLE_MAP.get(str(msg[0]), str(msg[0]))
+        return {"role": role, "content": _extract_content(msg[1])}
+
+    msg_type = getattr(msg, "type", None) or msg.__class__.__name__
+    role = _LC_ROLE_MAP.get(str(msg_type).lower(), str(msg_type))
+    out = {"role": role, "content": _extract_content(getattr(msg, "content", ""))}
+    name = getattr(msg, "name", None)
+    if name:
+        out["name"] = str(name)
+    tool_call_id = getattr(msg, "tool_call_id", None)
+    if tool_call_id:
+        out["tool_call_id"] = str(tool_call_id)
+    tool_calls = getattr(msg, "tool_calls", None)
+    if tool_calls:
+        out["tool_calls"] = _to_jsonable(tool_calls)
+    return out
+
+
+def _serialize_llm_input(raw_input: Any) -> dict[str, Any]:
+    if raw_input is None:
+        return {}
+    messages = raw_input.get("messages") if isinstance(raw_input, dict) else raw_input
+    if isinstance(messages, list):
+        # LangChain chat models wrap batch messages as [[msg1, msg2, ...]]
+        if len(messages) == 1 and isinstance(messages[0], list):
+            messages = messages[0]
+        return {"messages": [_serialize_message(m) for m in messages]}
+    if isinstance(raw_input, dict):
+        return _to_jsonable(raw_input)
+    return {"input": _to_jsonable(raw_input)}
+
+
+def _serialize_tool_output(raw_output: Any) -> tuple[Any, dict[str, Any]]:
+    meta: dict[str, Any] = {}
+    if raw_output is None:
+        return {"result": None}, meta
+    if hasattr(raw_output, "content") and hasattr(raw_output, "tool_call_id"):
+        content = _extract_content(getattr(raw_output, "content", ""))
+        if getattr(raw_output, "tool_call_id", None):
+            meta["tool.call_id"] = str(raw_output.tool_call_id)
+        if getattr(raw_output, "status", None):
+            meta["tool.status"] = str(raw_output.status)
+        if isinstance(content, str):
+            return {"content": content[:8000]}, meta
+        return {"content": _to_jsonable(content)}, meta
+    if isinstance(raw_output, dict):
+        return _to_jsonable(raw_output), meta
+    if isinstance(raw_output, str):
+        return {"content": raw_output[:8000]}, meta
+    return {"content": str(raw_output)[:8000]}, meta
 
 _JSON_TYPE_MAP: dict[str, Any] = {
     "string": str,
@@ -21,6 +135,28 @@ _JSON_TYPE_MAP: dict[str, Any] = {
 }
 
 
+def _resolve_json_schema_type(meta: dict[str, Any]) -> Any:
+    if "anyOf" in meta or "oneOf" in meta:
+        variants = meta.get("anyOf") or meta.get("oneOf") or []
+        resolved: list[Any] = []
+        for v in variants:
+            if not isinstance(v, dict):
+                continue
+            t = v.get("type")
+            if t == "null":
+                resolved.append(type(None))
+            elif t in _JSON_TYPE_MAP:
+                resolved.append(_JSON_TYPE_MAP[t])
+            else:
+                resolved.append(Any)
+        if resolved:
+            from typing import Union
+
+            return Union[tuple(resolved)]  # type: ignore[valid-type]
+        return Any
+    return _JSON_TYPE_MAP.get(str(meta.get("type", "string")), Any)
+
+
 def json_schema_to_pydantic(tool_name: str, schema: dict[str, Any] | None) -> type[BaseModel]:
     """Dynamically build a Pydantic BaseModel from a JSON Schema so LLMs receive exact tool args."""
     props = (schema or {}).get("properties") or {}
@@ -30,7 +166,7 @@ def json_schema_to_pydantic(tool_name: str, schema: dict[str, Any] | None) -> ty
     for field_name, meta in props.items():
         if not isinstance(meta, dict):
             continue
-        py_type = _JSON_TYPE_MAP.get(str(meta.get("type", "string")), Any)
+        py_type = _resolve_json_schema_type(meta)
         desc = str(meta.get("description") or "")
         if field_name in required:
             fields[field_name] = (py_type, Field(..., description=desc))
@@ -61,6 +197,15 @@ def _assemble_system_prompt(ctx: RunContext) -> str:
             "Use the `load_skill` tool when a task matches any skill below:\n"
             f"{catalog}\n"
             "</available_progressive_skills>"
+        )
+
+    if ctx.sandbox_manager is not None:
+        parts.append(
+            "<sandbox_artifacts_guideline>\n"
+            "When you generate a final deliverable file (report, CSV, Excel, PDF, chart image, etc.) "
+            "inside `/workspace`, call `publish_artifact(path, description)` so it is permanently archived "
+            "and presented to the user for download.\n"
+            "</sandbox_artifacts_guideline>"
         )
     return "\n\n".join(parts)
 
@@ -141,12 +286,49 @@ class DeepAgentsHarness:
                 )
             )
 
-        # 2. Sandbox execution tool (lazy provisioned)
+        # 2. Sandbox execution & artifact publishing tools (lazy provisioned)
         if ctx.sandbox_manager is not None:
             async def _sandbox_exec(command: str, timeout_s: int = 60) -> str:
                 handle = await ctx.sandbox_manager.get_or_create()
                 res = await ctx.sandbox_manager.provider.exec(handle, command, timeout_s=timeout_s)
                 return f"exit_code={res.exit_code}\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+
+            async def _publish_artifact(path: str, description: str = "") -> str:
+                handle = await ctx.sandbox_manager.get_or_create()
+                raw_bytes = await ctx.sandbox_manager.provider.read_file(handle, path)
+                filename = Path(path).name or "artifact.bin"
+                mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+                art_id = new_uuid()
+                uri = await get_storage().put_bytes(
+                    f"artifacts/{ctx.tenant_id}/{ctx.thread_id}/{art_id}_{filename}",
+                    raw_bytes,
+                )
+                async with get_session_factory()() as db:
+                    db.add(
+                        Artifact(
+                            id=art_id,
+                            tenant_id=uuid.UUID(ctx.tenant_id),
+                            thread_id=uuid.UUID(ctx.thread_id),
+                            run_id=uuid.UUID(ctx.run_id),
+                            trace_id=uuid.UUID(ctx.trace_id),
+                            filename=filename,
+                            mime_type=mime_type,
+                            size_bytes=len(raw_bytes),
+                            storage_uri=uri,
+                            description=description or None,
+                        )
+                    )
+                    await db.commit()
+                meta = {
+                    "id": str(art_id),
+                    "filename": filename,
+                    "mime_type": mime_type,
+                    "size_bytes": len(raw_bytes),
+                    "description": description or None,
+                    "download_url": f"/api/v1/artifacts/{art_id}/download",
+                }
+                ctx.published_artifacts.append(meta)
+                return f"Artifact '{filename}' ({len(raw_bytes)} bytes) archived and published (id={art_id})."
 
             lc_tools.append(
                 StructuredTool.from_function(
@@ -155,11 +337,21 @@ class DeepAgentsHarness:
                     description="Execute a shell command inside the isolated tenant sandbox (/workspace).",
                 )
             )
+            lc_tools.append(
+                StructuredTool.from_function(
+                    coroutine=_publish_artifact,
+                    name="publish_artifact",
+                    description="Archive a file generated in the sandbox (/workspace/...) to durable object storage and deliver it to the user.",
+                )
+            )
 
         # 3. Unified ToolResolver tools (http_api, sandbox_script, python_plugin, mcp)
         for tool in ctx.resolved_tools:
             async def _invoke_wrapper(_t=tool, **kwargs: Any) -> Any:
-                return await _t.invoke(kwargs, ctx)
+                try:
+                    return await _t.invoke(kwargs, ctx)
+                except Exception as exc:
+                    return f"[Tool Execution Error: {_t.spec.name}] {exc}"
 
             args_model = json_schema_to_pydantic(tool.spec.name, tool.spec.input_schema)
             lc_tools.append(
@@ -260,6 +452,7 @@ class DeepAgentsHarness:
         from deepagents import create_deep_agent
 
         chat_model = ctx.model_binding["chat_model"]
+        model_id = ctx.model_binding.get("model_id", "unknown")
         tools = self._build_langchain_tools(ctx)
         agent_graph = create_deep_agent(
             model=chat_model,
@@ -267,6 +460,21 @@ class DeepAgentsHarness:
             system_prompt=system_prompt,
             checkpointer=get_checkpointer(),
         )
+
+        # Build tool metadata index for rich span typing & attributes
+        tool_meta_map: dict[str, dict[str, Any]] = {
+            "load_skill": {"tool_type": "builtin_skill", "span_type": "skill_load"},
+            "read_skill_file": {"tool_type": "builtin_skill", "span_type": "skill_load"},
+            "sandbox_exec": {"tool_type": "builtin_sandbox", "span_type": "tool_call"},
+            "publish_artifact": {"tool_type": "builtin_sandbox", "span_type": "tool_call"},
+        }
+        for rt in ctx.resolved_tools:
+            ttype = getattr(rt.spec, "tool_type", "custom")
+            tool_meta_map[rt.spec.name] = {
+                "tool_type": ttype,
+                "source_id": getattr(rt.spec, "source_id", None),
+                "span_type": "mcp_call" if ttype == "mcp" else "tool_call",
+            }
 
         config = {
             "configurable": {
@@ -276,42 +484,250 @@ class DeepAgentsHarness:
         }
         input_payload = {"messages": [("user", user_message)]}
 
+        root_span_id = str(new_uuid())
+        root_started_at = utcnow().isoformat()
+        llm_runs: dict[str, dict[str, Any]] = {}
+        tool_runs: dict[str, dict[str, Any]] = {}
+        llm_call_count = 0
+        tool_call_count = 0
+        final_chunks: list[str] = []
+
         async for ev in agent_graph.astream_events(input_payload, config=config, version="v2"):
             kind = ev.get("event")
-            if kind == "on_chat_model_stream":
+            lc_run_id = str(ev.get("run_id") or "")
+
+            if kind == "on_chat_model_start":
+                llm_call_count += 1
+                serialized_in = _serialize_llm_input(ev.get("data", {}).get("input"))
+                llm_runs[lc_run_id] = {
+                    "span_id": str(new_uuid()),
+                    "call_index": llm_call_count,
+                    "t_start": time.monotonic(),
+                    "started_at": utcnow().isoformat(),
+                    "first_token_at": None,
+                    "chunk_count": 0,
+                    "input": serialized_in,
+                }
+
+            elif kind == "on_chat_model_stream":
                 chunk = ev["data"].get("chunk")
                 content = getattr(chunk, "content", None)
                 if isinstance(content, str) and content:
-                    yield AgentEvent(event_type="llm.delta", span_id=llm_span_id, payload={"delta": content})
+                    run_info = llm_runs.get(lc_run_id)
+                    if run_info is None:
+                        llm_call_count += 1
+                        run_info = {
+                            "span_id": str(new_uuid()),
+                            "call_index": llm_call_count,
+                            "t_start": time.monotonic(),
+                            "started_at": utcnow().isoformat(),
+                            "first_token_at": None,
+                            "chunk_count": 0,
+                            "input": {"messages": [{"role": "user", "content": user_message}]},
+                        }
+                        llm_runs[lc_run_id] = run_info
+                    if run_info["first_token_at"] is None:
+                        run_info["first_token_at"] = time.monotonic()
+                    run_info["chunk_count"] += 1
+                    final_chunks.append(content)
+                    yield AgentEvent(
+                        event_type="llm.delta",
+                        span_id=run_info["span_id"],
+                        parent_span_id=root_span_id,
+                        payload={"delta": content},
+                    )
+
             elif kind == "on_chat_model_end":
+                run_info = llm_runs.pop(lc_run_id, None) or {
+                    "span_id": str(new_uuid()),
+                    "call_index": max(1, llm_call_count),
+                    "t_start": t0,
+                    "started_at": root_started_at,
+                    "first_token_at": None,
+                    "chunk_count": 0,
+                    "input": _serialize_llm_input(ev.get("data", {}).get("input"))
+                    or {"messages": [{"role": "user", "content": user_message}]},
+                }
                 output = ev["data"].get("output")
                 usage_meta = getattr(output, "usage_metadata", None) or {}
+                resp_meta = getattr(output, "response_metadata", None) or {}
+                out_content = _extract_content(getattr(output, "content", ""))
+                out_tool_calls = getattr(output, "tool_calls", None) or []
+
+                out_payload: dict[str, Any] = {}
+                if out_content:
+                    out_payload["content"] = out_content[:8000] if isinstance(out_content, str) else out_content
+                if out_tool_calls:
+                    out_payload["tool_calls"] = _to_jsonable(out_tool_calls)
+                if not out_payload:
+                    out_payload["content"] = ""
+
+                call_latency_ms = max(1, int((time.monotonic() - run_info["t_start"]) * 1000))
+                in_tokens = int(usage_meta.get("input_tokens", 0))
+                out_tokens = int(usage_meta.get("output_tokens", 0))
+                total_tokens = int(usage_meta.get("total_tokens", in_tokens + out_tokens))
+                in_details = usage_meta.get("input_token_details") or {}
+                out_details = usage_meta.get("output_token_details") or {}
+
+                llm_attrs: dict[str, Any] = {
+                    "gen_ai.operation.name": "chat",
+                    "gen_ai.request.model": model_id,
+                    "gen_ai.usage.input_tokens": in_tokens,
+                    "gen_ai.usage.output_tokens": out_tokens,
+                    "gen_ai.usage.total_tokens": total_tokens,
+                    "llm.call_index": run_info["call_index"],
+                    "llm.input_messages_count": len(run_info["input"].get("messages", []))
+                    if isinstance(run_info["input"], dict)
+                    else 0,
+                    "llm.streaming_chunks": run_info["chunk_count"],
+                }
+                if run_info["first_token_at"] is not None:
+                    llm_attrs["llm.ttft_ms"] = max(1, int((run_info["first_token_at"] - run_info["t_start"]) * 1000))
+                if out_tokens > 0 and call_latency_ms > 0:
+                    llm_attrs["llm.tokens_per_sec"] = round(out_tokens / (call_latency_ms / 1000.0), 1)
+                if out_tool_calls:
+                    llm_attrs["llm.tool_calls_count"] = len(out_tool_calls)
+                    llm_attrs["llm.tool_call_names"] = [
+                        tc.get("name") for tc in out_tool_calls if isinstance(tc, dict) and tc.get("name")
+                    ]
+                resp_model = resp_meta.get("model_name") or resp_meta.get("model")
+                if resp_model:
+                    llm_attrs["gen_ai.response.model"] = str(resp_model)
+                finish_reason = resp_meta.get("finish_reason") or resp_meta.get("stop_reason")
+                if finish_reason:
+                    llm_attrs["gen_ai.response.finish_reason"] = str(finish_reason)
+                resp_id = getattr(output, "id", None) or resp_meta.get("id")
+                if resp_id:
+                    llm_attrs["gen_ai.response.id"] = str(resp_id)
+                if in_details.get("cache_read"):
+                    llm_attrs["gen_ai.usage.cache_read_tokens"] = int(in_details["cache_read"])
+                if out_details.get("reasoning"):
+                    llm_attrs["gen_ai.usage.reasoning_tokens"] = int(out_details["reasoning"])
+
                 yield AgentEvent(
                     event_type="llm.completed",
-                    span_id=llm_span_id,
+                    span_id=run_info["span_id"],
+                    parent_span_id=root_span_id,
                     payload={
-                        "model_name": ctx.model_binding.get("model_id", "unknown"),
-                        "output": str(getattr(output, "content", ""))[:4000],
-                        "latency_ms": int((time.monotonic() - t0) * 1000),
+                        "name": f"{model_id} (#{run_info['call_index']})",
+                        "model_name": model_id,
+                        "input": run_info["input"],
+                        "output": out_payload,
+                        "latency_ms": call_latency_ms,
+                        "started_at": run_info["started_at"],
+                        "attributes": llm_attrs,
                     },
                     usage={
-                        "input_tokens": int(usage_meta.get("input_tokens", 0)),
-                        "output_tokens": int(usage_meta.get("output_tokens", 0)),
+                        "input_tokens": in_tokens,
+                        "output_tokens": out_tokens,
                     },
                 )
+
             elif kind == "on_tool_start":
+                tool_call_count += 1
+                tool_name = str(ev.get("name") or "tool")
                 tool_span_id = str(new_uuid())
+                raw_args = _to_jsonable(ev.get("data", {}).get("input"))
+                tool_input = raw_args if isinstance(raw_args, dict) else {"arguments": raw_args}
+                tool_runs[lc_run_id] = {
+                    "span_id": tool_span_id,
+                    "tool_name": tool_name,
+                    "t_start": time.monotonic(),
+                    "started_at": utcnow().isoformat(),
+                    "input": tool_input,
+                }
                 yield AgentEvent(
                     event_type="tool.started",
                     span_id=tool_span_id,
-                    payload={"tool_name": ev.get("name"), "arguments": ev["data"].get("input")},
+                    parent_span_id=root_span_id,
+                    payload={"tool_name": tool_name, "arguments": tool_input},
                 )
+
             elif kind == "on_tool_end":
+                tool_name = str(ev.get("name") or "tool")
+                run_info = tool_runs.pop(lc_run_id, None) or {
+                    "span_id": str(new_uuid()),
+                    "tool_name": tool_name,
+                    "t_start": time.monotonic(),
+                    "started_at": utcnow().isoformat(),
+                    "input": _to_jsonable(ev.get("data", {}).get("input")) or {},
+                }
+                tool_latency_ms = max(1, int((time.monotonic() - run_info["t_start"]) * 1000))
+                out_payload, out_meta = _serialize_tool_output(ev.get("data", {}).get("output"))
+                tmeta = tool_meta_map.get(tool_name, {"tool_type": "custom", "span_type": "tool_call"})
+
+                tool_attrs: dict[str, Any] = {
+                    "tool.name": tool_name,
+                    "tool.type": tmeta["tool_type"],
+                    "tool.status": out_meta.get("tool.status", "success"),
+                    "tool.output_chars": len(str(out_payload.get("content", out_payload))) if isinstance(out_payload, dict) else len(str(out_payload)),
+                }
+                if tmeta.get("source_id"):
+                    tool_attrs["tool.source_id"] = tmeta["source_id"]
+                if out_meta.get("tool.call_id"):
+                    tool_attrs["tool.call_id"] = out_meta["tool.call_id"]
+
                 yield AgentEvent(
                     event_type="tool.completed",
-                    span_id=str(new_uuid()),
-                    payload={"tool_name": ev.get("name"), "output": str(ev["data"].get("output", ""))[:4000]},
+                    span_id=run_info["span_id"],
+                    parent_span_id=root_span_id,
+                    payload={
+                        "name": tool_name,
+                        "tool_name": tool_name,
+                        "span_type": tmeta["span_type"],
+                        "input": run_info["input"],
+                        "output": out_payload,
+                        "latency_ms": tool_latency_ms,
+                        "started_at": run_info["started_at"],
+                        "attributes": tool_attrs,
+                    },
                 )
+                if tool_name == "publish_artifact" and ctx.published_artifacts:
+                    yield AgentEvent(
+                        event_type="artifact.created",
+                        span_id=str(new_uuid()),
+                        parent_span_id=root_span_id,
+                        payload=ctx.published_artifacts[-1],
+                    )
+
+        # Emit root agent_loop span summarizing the full orchestration cycle
+        loop_latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+        loop_input: dict[str, Any] = {"user_message": user_message}
+        if attachments:
+            loop_input["attachments"] = attachments
+        if system_prompt:
+            loop_input["system_prompt"] = system_prompt[:4000]
+
+        loop_output: dict[str, Any] = {
+            "content": "".join(final_chunks)[:8000],
+            "llm_calls": llm_call_count,
+            "tool_calls": tool_call_count,
+        }
+        if ctx.published_artifacts:
+            loop_output["artifacts"] = ctx.published_artifacts
+
+        yield AgentEvent(
+            event_type="agent.loop",
+            span_id=root_span_id,
+            payload={
+                "name": "DeepAgents Loop",
+                "model_name": model_id,
+                "input": loop_input,
+                "output": loop_output,
+                "latency_ms": loop_latency_ms,
+                "started_at": root_started_at,
+                "attributes": {
+                    "agent.loop.llm_calls": llm_call_count,
+                    "agent.loop.tool_calls": tool_call_count,
+                    "agent.loop.artifacts_count": len(ctx.published_artifacts),
+                    "agent.system_prompt_chars": len(system_prompt),
+                    "skills.inline": [s["slug"] for s in ctx.inline_skills],
+                    "skills.progressive": [s["slug"] for s in ctx.progressive_skills],
+                    "tools.bound": [t.spec.name for t in ctx.resolved_tools],
+                    "sandbox.enabled": ctx.sandbox_manager is not None,
+                },
+            },
+        )
 
     async def resume_run(
         self,

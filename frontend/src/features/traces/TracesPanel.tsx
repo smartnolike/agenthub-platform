@@ -40,6 +40,7 @@ interface SpanNode {
   output_tokens: number;
   cost_usd: number;
   latency_ms?: number | null;
+  error_detail?: any;
   attributes?: Record<string, any>;
   started_at: string;
   ended_at?: string | null;
@@ -86,7 +87,7 @@ const SPAN_STYLE: Record<string, { bar: string; badge: string; icon: React.React
   },
 };
 
-function buildSpanTree(spans: any[]): SpanNode[] {
+function buildSpanTree(spans: any[], collapsedIds: Record<string, boolean> = {}): SpanNode[] {
   const map = new Map<string, SpanNode>();
   spans.forEach((s) => map.set(s.id, { ...s, children: [], depth: 0 }));
 
@@ -104,19 +105,73 @@ function buildSpanTree(spans: any[]): SpanNode[] {
     for (const n of nodes) {
       n.depth = depth;
       flat.push(n);
-      walk(n.children, depth + 1);
+      if (!collapsedIds[n.id]) {
+        walk(n.children, depth + 1);
+      }
     }
   }
   walk(roots, 0);
   return flat;
 }
 
-function FormattedPayloadCard({ title, payload, accent }: { title: string; payload: any; accent: string }) {
-  if (!payload || (typeof payload === "object" && Object.keys(payload).length === 0)) {
+const ROLE_BADGE_STYLE: Record<string, string> = {
+  system: "bg-violet-500/15 text-violet-300 border border-violet-500/30",
+  user: "bg-sky-500/15 text-sky-300 border border-sky-500/30",
+  assistant: "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30",
+  tool: "bg-amber-500/15 text-amber-300 border border-amber-500/30",
+};
+
+function formatTime(iso?: string | null): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
+function FormattedPayloadCard({
+  title,
+  payload,
+  accent,
+  fallbackText,
+  fallbackLabel,
+}: {
+  title: string;
+  payload: any;
+  accent: string;
+  fallbackText?: string | null;
+  fallbackLabel?: string;
+}) {
+  const isEmpty =
+    payload === null ||
+    payload === undefined ||
+    payload === "" ||
+    (typeof payload === "object" && !Array.isArray(payload) && Object.keys(payload).length === 0);
+
+  if (isEmpty) {
+    if (fallbackText) {
+      return (
+        <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className={`text-[11px] font-semibold uppercase tracking-wider ${accent}`}>{title}</span>
+            {fallbackLabel && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800/80 text-zinc-400">{fallbackLabel}</span>
+            )}
+          </div>
+          <div className="text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed">{fallbackText}</div>
+        </div>
+      );
+    }
     return (
       <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5">
         <div className={`text-[11px] font-semibold uppercase tracking-wider mb-1.5 ${accent}`}>{title}</div>
-        <div className="text-xs text-zinc-600 italic">No payload recorded</div>
+        <div className="text-xs text-zinc-500 italic">No payload recorded</div>
       </div>
     );
   }
@@ -125,26 +180,102 @@ function FormattedPayloadCard({ title, payload, accent }: { title: string; paylo
   if (Array.isArray(payload.messages)) {
     return (
       <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2.5">
-        <div className={`text-[11px] font-semibold uppercase tracking-wider ${accent}`}>{title}</div>
-        {payload.messages.map((m: any, idx: number) => (
-          <div key={idx} className="bg-zinc-900/80 border border-zinc-800 rounded-lg p-2.5 text-xs">
-            <span className="inline-block text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 mb-1.5">
-              {m.role || "message"}
-            </span>
-            <div className="text-zinc-200 whitespace-pre-wrap leading-relaxed">{String(m.content || "")}</div>
-          </div>
-        ))}
+        <div className="flex items-center justify-between">
+          <span className={`text-[11px] font-semibold uppercase tracking-wider ${accent}`}>{title}</span>
+          <span className="text-[10px] font-mono text-zinc-500">{payload.messages.length} messages</span>
+        </div>
+        {payload.messages.map((m: any, idx: number) => {
+          const role = String(m.role || "message").toLowerCase();
+          const roleClass = ROLE_BADGE_STYLE[role] || "bg-zinc-800 text-zinc-300";
+          const contentText =
+            typeof m.content === "string"
+              ? m.content
+              : m.content != null
+                ? JSON.stringify(m.content, null, 2)
+                : "";
+          return (
+            <div key={idx} className="bg-zinc-900/80 border border-zinc-800 rounded-lg p-2.5 text-xs space-y-1.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className={`inline-block text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${roleClass}`}>
+                  {role}
+                </span>
+                {m.name && <span className="text-[10px] font-mono text-zinc-400">{m.name}</span>}
+                {m.tool_call_id && (
+                  <span className="text-[10px] font-mono text-zinc-500">call_id: {m.tool_call_id}</span>
+                )}
+              </div>
+              {contentText && (
+                <div className="text-zinc-200 whitespace-pre-wrap break-words leading-relaxed max-h-60 overflow-y-auto">
+                  {contentText}
+                </div>
+              )}
+              {Array.isArray(m.tool_calls) && m.tool_calls.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  {m.tool_calls.map((tc: any, tcIdx: number) => (
+                    <div key={tcIdx} className="bg-zinc-950/80 border border-amber-500/30 rounded-md p-2 font-mono text-[11px]">
+                      <div className="text-amber-300 font-semibold">→ {tc.name || "tool_call"}</div>
+                      <pre className="text-zinc-300 whitespace-pre-wrap break-all mt-1 text-[10px]">
+                        {typeof tc.args === "object" ? JSON.stringify(tc.args, null, 2) : String(tc.args ?? "")}
+                      </pre>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
     );
   }
 
-  // Pretty render plain content string
-  if (typeof payload === "string" || typeof payload.content === "string") {
-    const text = typeof payload === "string" ? payload : payload.content;
+  // Plain string payload
+  if (typeof payload === "string") {
     return (
       <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2">
         <div className={`text-[11px] font-semibold uppercase tracking-wider ${accent}`}>{title}</div>
-        <div className="text-xs text-zinc-200 whitespace-pre-wrap leading-relaxed">{text}</div>
+        <div className="text-xs text-zinc-200 whitespace-pre-wrap break-words leading-relaxed">{payload}</div>
+      </div>
+    );
+  }
+
+  // Structured object with content and/or tool_calls (e.g. LLM output or agent_loop output)
+  if (typeof payload === "object" && !Array.isArray(payload) && ("content" in payload || "tool_calls" in payload)) {
+    const extraEntries = Object.entries(payload).filter(([k]) => k !== "content" && k !== "tool_calls");
+    return (
+      <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2.5">
+        <div className={`text-[11px] font-semibold uppercase tracking-wider ${accent}`}>{title}</div>
+        {payload.content ? (
+          <div className="text-xs text-zinc-200 whitespace-pre-wrap break-words leading-relaxed max-h-80 overflow-y-auto">
+            {typeof payload.content === "string" ? payload.content : JSON.stringify(payload.content, null, 2)}
+          </div>
+        ) : null}
+        {Array.isArray(payload.tool_calls) && payload.tool_calls.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-400">
+              Tool Calls ({payload.tool_calls.length})
+            </div>
+            {payload.tool_calls.map((tc: any, idx: number) => (
+              <div key={idx} className="bg-zinc-900/80 border border-amber-500/30 rounded-lg p-2.5 font-mono text-[11px]">
+                <div className="text-amber-300 font-semibold">{tc.name || "tool_call"}</div>
+                <pre className="text-zinc-300 whitespace-pre-wrap break-all mt-1 text-[10px]">
+                  {typeof tc.args === "object" ? JSON.stringify(tc.args, null, 2) : String(tc.args ?? "")}
+                </pre>
+              </div>
+            ))}
+          </div>
+        )}
+        {extraEntries.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 border-t border-zinc-800/70">
+            {extraEntries.map(([k, v]) => (
+              <div key={k} className="bg-zinc-900/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5 text-xs">
+                <div className="text-[10px] font-mono text-zinc-400">{k}</div>
+                <div className="text-zinc-200 font-mono text-[11px] whitespace-pre-wrap break-all mt-0.5">
+                  {typeof v === "object" ? JSON.stringify(v, null, 2) : String(v)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -157,9 +288,78 @@ function FormattedPayloadCard({ title, payload, accent }: { title: string; paylo
         {Object.entries(payload).map(([k, v]) => (
           <div key={k} className="bg-zinc-900/60 border border-zinc-800/70 rounded-lg px-2.5 py-2 text-xs">
             <div className="text-[10px] font-mono text-zinc-400 mb-0.5">{k}</div>
-            <div className="text-zinc-200 font-mono whitespace-pre-wrap break-all">
+            <div className="text-zinc-200 font-mono whitespace-pre-wrap break-all max-h-60 overflow-y-auto">
               {typeof v === "object" ? JSON.stringify(v, null, 2) : String(v)}
             </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function AttributesGridCard({
+  span,
+  trace,
+}: {
+  span: SpanNode;
+  trace: any;
+}) {
+  const mergedEntries: [string, any][] = [];
+  const seen = new Set<string>();
+
+  const pushEntry = (key: string, val: any) => {
+    if (val === undefined || val === null || val === "" || seen.has(key)) return;
+    if (Array.isArray(val) && val.length === 0) return;
+    seen.add(key);
+    mergedEntries.push([key, val]);
+  };
+
+  // 1. Span attributes (most specific: OTel GenAI, TTFT, finish_reason, tool info, etc.)
+  Object.entries(span.attributes || {}).forEach(([k, v]) => pushEntry(k, v));
+
+  // 2. Trace metadata (agent/model/skills/sandbox summary)
+  Object.entries(trace?.metadata || {}).forEach(([k, v]) => pushEntry(k, v));
+
+  // 3. Structural execution context (always available even for legacy spans)
+  pushEntry("span.type", span.span_type);
+  pushEntry("span.status", span.status);
+  pushEntry("span.started_at", formatTime(span.started_at));
+  pushEntry("span.ended_at", formatTime(span.ended_at));
+  if (span.parent_span_id) pushEntry("span.parent_id", span.parent_span_id);
+  if (trace?.id) pushEntry("trace.id", trace.id);
+  if (trace?.harness_type) pushEntry("harness.type", trace.harness_type);
+  if (trace?.thread_id) pushEntry("thread.id", trace.thread_id);
+  if (trace?.agent_version_id) pushEntry("agent.version_id", trace.agent_version_id);
+
+  return (
+    <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2.5">
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-violet-400">
+          Metadata & Attributes
+        </span>
+        <span className="text-[10px] font-mono text-zinc-500">{mergedEntries.length} fields</span>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+        {mergedEntries.map(([k, v]) => (
+          <div key={k} className="bg-zinc-900/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5 text-xs">
+            <div className="text-[10px] font-mono text-zinc-400 truncate" title={k}>{k}</div>
+            {Array.isArray(v) ? (
+              <div className="flex flex-wrap gap-1 mt-1">
+                {v.map((item, i) => (
+                  <span
+                    key={i}
+                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-800/90 text-zinc-200 border border-zinc-700/70"
+                  >
+                    {typeof item === "object" ? JSON.stringify(item) : String(item)}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <div className="text-zinc-200 font-mono text-[11px] break-all mt-0.5">
+                {typeof v === "object" ? JSON.stringify(v) : String(v)}
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -257,7 +457,10 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
     );
   }, [traces, search]);
 
-  const flatSpans = useMemo(() => buildSpanTree(selectedDetail?.spans || []), [selectedDetail]);
+  const flatSpans = useMemo(
+    () => buildSpanTree(selectedDetail?.spans || [], collapsedIds),
+    [selectedDetail, collapsedIds],
+  );
 
   // Compute waterfall timing scale
   const timelineMeta = useMemo(() => {
@@ -357,7 +560,7 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
                   <div className="flex items-center gap-2 mt-2 text-[10px] text-zinc-500 font-mono">
                     <span>{t.total_input_tokens}→{t.total_output_tokens} tok</span>
                     <span>·</span>
-                    <span className="text-emerald-400/90">${Number(t.total_cost_usd || 0).toFixed(5)}</span>
+                    <span className="text-emerald-400/90">${Number(t.total_cost_usd || 0).toFixed(6)}</span>
                   </div>
                 </div>
               );
@@ -382,7 +585,7 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
                 <div className="flex items-center gap-3 mt-1.5 text-[11px] text-zinc-400 font-mono">
                   <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {selectedDetail.trace.latency_ms ?? 0}ms</span>
                   <span>{selectedDetail.trace.total_input_tokens + selectedDetail.trace.total_output_tokens} tok</span>
-                  <span className="text-emerald-400">${Number(selectedDetail.trace.total_cost_usd || 0).toFixed(5)}</span>
+                  <span className="text-emerald-400">${Number(selectedDetail.trace.total_cost_usd || 0).toFixed(6)}</span>
                 </div>
               </div>
 
@@ -532,15 +735,22 @@ export function TracesPanel({ tenantId, initialTraceId }: TracesPanelProps) {
                       title="Input"
                       payload={offloadedData?.input ?? selectedSpan.input_payload}
                       accent="text-sky-400"
+                      fallbackText={!selectedSpan.parent_span_id ? selectedDetail?.trace?.input_preview : null}
+                      fallbackLabel="来自 Trace 输入摘要"
                     />
                     <FormattedPayloadCard
                       title="Output"
                       payload={offloadedData?.output ?? selectedSpan.output_payload}
                       accent="text-emerald-400"
                     />
-                    {selectedSpan.attributes && Object.keys(selectedSpan.attributes).length > 0 && (
-                      <FormattedPayloadCard title="Metadata & Attributes" payload={selectedSpan.attributes} accent="text-violet-400" />
+                    {selectedSpan.error_detail && (
+                      <FormattedPayloadCard
+                        title="Error Detail"
+                        payload={selectedSpan.error_detail}
+                        accent="text-rose-400"
+                      />
                     )}
+                    <AttributesGridCard span={selectedSpan} trace={selectedDetail?.trace} />
                   </>
                 ) : (
                   <pre className="bg-zinc-950 border border-zinc-800 rounded-xl p-3.5 text-[11px] font-mono text-zinc-300 overflow-x-auto leading-relaxed">

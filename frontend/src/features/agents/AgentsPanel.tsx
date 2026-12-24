@@ -165,6 +165,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmDeleteAgent, setConfirmDeleteAgent] = useState<any>(null);
+  const [confirmForkAgent, setConfirmForkAgent] = useState<any>(null);
 
   // Create Agent Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -468,7 +469,10 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
     }
   }
 
-  async function handleForkAgent(agent: any) {
+  async function executeForkAgent() {
+    if (!confirmForkAgent) return;
+    const agent = confirmForkAgent;
+    setConfirmForkAgent(null);
     const newSlug = `${agent.slug}-copy-${Date.now().toString().slice(-4)}`;
     setError("");
     try {
@@ -651,7 +655,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
 
                   <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                     <button
-                      onClick={() => handleForkAgent(a)}
+                      onClick={() => setConfirmForkAgent(a)}
                       className="text-zinc-500 hover:text-indigo-300 p-1.5 rounded-lg hover:bg-zinc-800 transition"
                       title="克隆 / Fork 为新 Agent"
                     >
@@ -1189,6 +1193,15 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
         description={`确定要删除 Agent「${confirmDeleteAgent?.name || ""}」吗？历史 Trace 与计费审计记录将完整保留。`}
         onConfirm={executeDeleteAgent}
         onCancel={() => setConfirmDeleteAgent(null)}
+      />
+      <ConfirmModal
+        open={Boolean(confirmForkAgent)}
+        title="克隆 / Fork Agent"
+        description={`确定要克隆 Agent「${confirmForkAgent?.name || ""}」为新的租户 Agent 吗？将复制其系统提示词、沙箱策略与能力绑定配置。`}
+        confirmText="确认克隆"
+        danger={false}
+        onConfirm={executeForkAgent}
+        onCancel={() => setConfirmForkAgent(null)}
       />
     </div>
   );

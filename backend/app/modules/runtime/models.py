@@ -33,9 +33,27 @@ class ThreadMessage(Base):
     role: Mapped[str] = mapped_column(String(16), nullable=False)  # user | assistant
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
     steps: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    artifacts: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     trace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     usage: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, nullable=False, default=utcnow)
+
+
+class Artifact(Base):
+    __tablename__ = "artifacts"
+    __table_args__ = (Index("idx_artifacts_thread_time", "thread_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    thread_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("threads.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    trace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(128), nullable=False, default="application/octet-stream")
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    storage_uri: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(TZDateTime, nullable=False, default=utcnow)
 
 

@@ -100,7 +100,11 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
     try {
       const data = await apiFetch(`/skills/${skill.id}/versions`);
       setVersionsData(data);
-      setNewVerLabel(`1.${(skill.latest_version_number || 1)}.0`);
+      const maxVer = Math.max(
+        skill.latest_version_number || 1,
+        ...(data.items || []).map((v: any) => Number(v.version_number || 0)),
+      );
+      setNewVerLabel(`1.${maxVer}.0`);
     } catch (e: any) {
       setError(e.message);
     }
@@ -427,7 +431,9 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
         ))}
         {skills.length === 0 && (
           <div className="col-span-full text-xs text-zinc-500 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-xl p-8 text-center">
-            暂无 Skill。你可以点击右上角新建纯指令 Skill、上传 `.zip` 渐进式 Skill 包或直接从 GitHub 导入。
+            暂无 Skill。你可以点击右上角新建纯指令 Skill、上传{" "}
+            <code className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono">.zip</code>{" "}
+            渐进式 Skill 包或直接从 GitHub 导入。
           </div>
         )}
       </div>
@@ -470,7 +476,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setShowInlineModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800">取消</button>
-            <button disabled={submitting} type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">
+            <button disabled={submitting} type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed transition">
               {submitting ? "创建中..." : "创建并发布"}
             </button>
           </div>
@@ -517,7 +523,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setShowUploadModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800">取消</button>
-            <button disabled={submitting || !upFile} type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500">
+            <button disabled={submitting || !upFile} type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed transition">
               {submitting ? "解析上传中..." : "上传并解析"}
             </button>
           </div>

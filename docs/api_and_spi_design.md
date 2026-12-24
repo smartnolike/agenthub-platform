@@ -108,7 +108,9 @@
 | Method | Endpoint | 说明 |
 | :--- | :--- | :--- |
 | `GET/POST/DELETE` | `/threads` (`DELETE /threads/{id}` 软归档) | 会话线程列表 / 创建 / 归档 |
-| `GET` | `/threads/{id}/messages` | 获取持久化多轮对话历史（含折叠步骤、`trace_id` 与用量） |
+| `GET` | `/threads/{id}/messages` | 获取持久化多轮对话历史（含折叠步骤、`artifacts`、`trace_id` 与用量） |
+| `GET` | `/threads/{id}/artifacts` | 获取该会话中由沙箱 `publish_artifact` 归档的全部产物文档 |
+| `GET` | `/artifacts/{id}/download` | 带租户鉴权的产物文件下载 / 图片内联预览 |
 | `POST` | `/agents/{id}/runs/stream` | **核心 SSE 流式执行接口**（详见 2.7.1） |
 | `POST` | `/runs/{run_id}/cancel` | 中止正在运行的 Agent Loop |
 | `POST` | `/runs/{run_id}/resume` | `[HITL 预留]` 提交人工审批结果并恢复挂起的 Run（同样返回 SSE 流） |

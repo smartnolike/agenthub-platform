@@ -215,7 +215,9 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
               return (
                 <div key={item.key} className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-mono text-zinc-200 truncate max-w-[180px]">{item.key}</span>
+                    <span className="font-mono text-zinc-200 truncate max-w-[180px]" title={item.key}>
+                      {item.label || item.key}
+                    </span>
                     <span className="font-mono text-emerald-400">
                       ${Number(item.total_cost_usd || 0).toFixed(5)}{" "}
                       <span className="text-zinc-500">({item.requests}次)</span>

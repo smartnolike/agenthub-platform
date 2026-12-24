@@ -10,6 +10,9 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  Download,
+  FileText,
+  Image as ImageIcon,
   MessageSquare,
   Plus,
   Send,
@@ -97,15 +100,121 @@ function MarkdownMessage({ content }: { content: string }) {
   );
 }
 
+interface ArtifactItem {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  description?: string | null;
+  download_url: string;
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   steps?: any[];
+  artifacts?: ArtifactItem[];
   trace_id?: string | null;
   usage?: { input_tokens?: number; output_tokens?: number };
   latency_ms?: number | null;
   streaming?: boolean;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function ArtifactCard({ item }: { item: ArtifactItem }) {
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const isImage = item.mime_type?.startsWith("image/");
+
+  async function fetchBlob(): Promise<Blob> {
+    const { token, tenantId } = getAuth();
+    const resp = await fetch(item.download_url, {
+      headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": tenantId },
+    });
+    if (!resp.ok) throw new Error(`Download failed (${resp.status})`);
+    return resp.blob();
+  }
+
+  async function handleDownload() {
+    setLoading(true);
+    try {
+      const blob = await fetchBlob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = item.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleTogglePreview() {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
+      return;
+    }
+    setLoading(true);
+    try {
+      const blob = await fetchBlob();
+      setPreviewUrl(URL.createObjectURL(blob));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2.5 space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0">
+            {isImage ? <ImageIcon className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-zinc-100 truncate">{item.filename}</div>
+            <div className="text-[10px] text-zinc-500 font-mono">
+              {formatBytes(item.size_bytes)} · {item.mime_type}
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isImage && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleTogglePreview}
+              className="text-[11px] px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition"
+            >
+              {previewUrl ? "收起" : "预览"}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={loading}
+            onClick={handleDownload}
+            className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium transition"
+          >
+            <Download className="w-3 h-3" /> 下载
+          </button>
+        </div>
+      </div>
+      {previewUrl && (
+        <img
+          src={previewUrl}
+          alt={item.filename}
+          className="rounded-lg max-h-72 object-contain border border-zinc-800 bg-zinc-900"
+        />
+      )}
+    </div>
+  );
 }
 
 interface ChatPanelProps {
@@ -214,7 +323,7 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
     setMessages((prev) => [
       ...prev,
       { id: userMsgId, role: "user", content: text },
-      { id: asstMsgId, role: "assistant", content: "", steps: [], streaming: true },
+      { id: asstMsgId, role: "assistant", content: "", steps: [], artifacts: [], streaming: true },
     ]);
 
     const { token, tenantId: tid } = getAuth();
@@ -285,6 +394,12 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === asstMsgId ? { ...m, content: m.content + (payload.delta || "") } : m,
+              ),
+            );
+          } else if (evType === "artifact.created") {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === asstMsgId ? { ...m, artifacts: [...(m.artifacts || []), payload] } : m,
               ),
             );
           } else if (["tool.started", "tool.completed", "skill.loaded", "subagent.spawned"].includes(evType)) {
@@ -511,6 +626,15 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
                       ) : null}
                       {msg.streaming && <span className="inline-block w-1.5 h-4 ml-1 bg-indigo-400 animate-pulse align-middle" />}
                     </div>
+
+                    {/* Published Sandbox Artifacts */}
+                    {!isUser && msg.artifacts && msg.artifacts.length > 0 && (
+                      <div className="space-y-1.5 pt-0.5">
+                        {msg.artifacts.map((art) => (
+                          <ArtifactCard key={art.id} item={art} />
+                        ))}
+                      </div>
+                    )}
 
                     {!isUser && !msg.streaming && (msg.trace_id || msg.latency_ms) && (
                       <div className="flex items-center gap-3 px-1 text-[11px] text-zinc-500">

@@ -23,6 +23,6 @@ from app.modules.iam.models import (  # noqa: F401
 from app.modules.mcp.models import McpServer  # noqa: F401
 from app.modules.models.models import ModelConfig, ModelProvider  # noqa: F401
 from app.modules.observability.models import Span, Trace  # noqa: F401
-from app.modules.runtime.models import AgentRun, SandboxSession, Thread, ThreadMessage  # noqa: F401
+from app.modules.runtime.models import AgentRun, Artifact, SandboxSession, Thread, ThreadMessage  # noqa: F401
 from app.modules.skills.models import Skill, SkillVersion  # noqa: F401
 from app.modules.tools.models import CustomTool  # noqa: F401

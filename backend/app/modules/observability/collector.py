@@ -2,8 +2,11 @@ import asyncio
 import json
 import logging
 import uuid
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
+
+from sqlalchemy import func, select
 
 from app.core.database import get_session_factory, utcnow
 from app.core.storage import get_storage
@@ -68,6 +71,8 @@ class AsyncTraceCollector:
                     name=item["name"],
                     status="running",
                     input_preview=str(item.get("input_preview", ""))[:1000],
+                    tags=item.get("tags") or [],
+                    metadata_=item.get("metadata") or {},
                 )
                 db.add(trace)
                 await db.commit()
@@ -107,6 +112,20 @@ class AsyncTraceCollector:
                         output_price_per_1m=Decimal(str(item.get("output_price_per_1m", "0"))),
                     )
 
+                ended_at = utcnow()
+                raw_started = item.get("started_at")
+                if isinstance(raw_started, datetime):
+                    started_at = raw_started
+                elif isinstance(raw_started, str) and raw_started:
+                    try:
+                        started_at = datetime.fromisoformat(raw_started)
+                    except ValueError:
+                        started_at = ended_at
+                elif item.get("latency_ms"):
+                    started_at = ended_at - timedelta(milliseconds=int(item["latency_ms"]))
+                else:
+                    started_at = ended_at
+
                 span = Span(
                     id=uuid.UUID(item["span_id"]),
                     trace_id=uuid.UUID(item["trace_id"]),
@@ -125,7 +144,8 @@ class AsyncTraceCollector:
                     latency_ms=item.get("latency_ms"),
                     error_detail=item.get("error_detail"),
                     attributes=item.get("attributes") or {},
-                    ended_at=utcnow(),
+                    started_at=started_at,
+                    ended_at=ended_at,
                 )
                 db.add(span)
                 await db.commit()
@@ -133,11 +153,17 @@ class AsyncTraceCollector:
             elif kind == "trace_end":
                 trace = await db.get(Trace, uuid.UUID(item["trace_id"]))
                 if trace:
+                    span_cost_sum = (
+                        await db.execute(
+                            select(func.coalesce(func.sum(Span.cost_usd), 0)).where(Span.trace_id == trace.id)
+                        )
+                    ).scalar_one()
+                    explicit_cost = Decimal(str(item.get("total_cost_usd", "0")))
                     trace.status = item.get("status", "ok")
                     trace.output_preview = str(item.get("output_preview", ""))[:1000]
                     trace.total_input_tokens = int(item.get("total_input_tokens", 0))
                     trace.total_output_tokens = int(item.get("total_output_tokens", 0))
-                    trace.total_cost_usd = Decimal(str(item.get("total_cost_usd", "0")))
+                    trace.total_cost_usd = max(explicit_cost, Decimal(str(span_cost_sum or "0")))
                     trace.latency_ms = item.get("latency_ms")
                     trace.ended_at = utcnow()
                     await db.commit()

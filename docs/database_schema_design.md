@@ -465,6 +465,22 @@ CREATE TABLE thread_messages (
 );
 CREATE INDEX idx_thread_messages_thread_time ON thread_messages (thread_id, created_at ASC);
 
+-- 2.1 沙箱产物归档表（Agent 调用 publish_artifact 持久化到对象存储，脱离沙箱 TTL 限制）
+CREATE TABLE artifacts (
+    id          UUID PRIMARY KEY,
+    tenant_id   UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    thread_id   UUID NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    run_id      UUID,
+    trace_id    UUID,
+    filename    VARCHAR(255) NOT NULL,
+    mime_type   VARCHAR(128) NOT NULL DEFAULT 'application/octet-stream',
+    size_bytes  INT NOT NULL DEFAULT 0,
+    storage_uri TEXT NOT NULL,
+    description TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_artifacts_thread_time ON artifacts (thread_id, created_at ASC);
+
 -- 3. 单次 Agent 执行记录（支持追踪版本、多 Agent Handoff 与 HITL 挂起）
 CREATE TABLE agent_runs (
     id               UUID PRIMARY KEY,
