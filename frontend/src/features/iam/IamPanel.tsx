@@ -4,7 +4,6 @@ import {
   Check,
   Copy,
   KeyRound,
-  Lock,
   Plus,
   Shield,
   Trash2,
@@ -21,13 +20,12 @@ interface IamPanelProps {
   onTenantsChanged: () => void;
 }
 
-type SubTab = "members" | "api_keys" | "secrets" | "tenants";
+type SubTab = "members" | "api_keys" | "tenants";
 
 export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPanelProps) {
   const [subTab, setSubTab] = useState<SubTab>("members");
   const [members, setMembers] = useState<any[]>([]);
   const [apiKeys, setApiKeys] = useState<any[]>([]);
-  const [secrets, setSecrets] = useState<any[]>([]);
   const [tenants, setTenants] = useState<any[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -37,7 +35,6 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [createdPlainKey, setCreatedPlainKey] = useState("");
   const [copied, setCopied] = useState(false);
-  const [showSecretModal, setShowSecretModal] = useState(false);
   const [showTenantModal, setShowTenantModal] = useState(false);
 
   // Member form
@@ -50,12 +47,6 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
   const [kName, setKName] = useState("");
   const [kDays, setKDays] = useState(90);
 
-  // Secret form
-  const [sScope, setSScope] = useState("tenant");
-  const [sName, setSName] = useState("");
-  const [sKeyVal, setSKeyVal] = useState("");
-  const [sDesc, setSDesc] = useState("");
-
   // Tenant form
   const [tSlug, setTSlug] = useState("");
   const [tName, setTName] = useState("");
@@ -67,13 +58,11 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
       const reqs: Promise<any>[] = [
         apiFetch(`/tenants/${tenantId}/members`),
         apiFetch("/api-keys"),
-        apiFetch("/secrets"),
       ];
       if (isPlatformAdmin) reqs.push(apiFetch("/tenants"));
-      const [mRes, kRes, sRes, tRes] = await Promise.all(reqs);
+      const [mRes, kRes, tRes] = await Promise.all(reqs);
       setMembers(mRes.items || []);
       setApiKeys(kRes.items || []);
-      setSecrets(sRes.items || []);
       if (tRes) setTenants(tRes.items || []);
     } catch (e: any) {
       setError(e.message);
@@ -151,41 +140,6 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
     }
   }
 
-  async function handleCreateSecret(e: React.FormEvent) {
-    e.preventDefault();
-    setError("");
-    try {
-      await apiFetch("/secrets", {
-        method: "POST",
-        body: JSON.stringify({
-          scope: sScope,
-          name: sName.trim(),
-          description: sDesc.trim() || null,
-          data: { api_key: sKeyVal.trim(), token: sKeyVal.trim() },
-        }),
-      });
-      setShowSecretModal(false);
-      setSName("");
-      setSKeyVal("");
-      setSDesc("");
-      setNotice("凭据已通过 AES-256-GCM 加密存入 Vault");
-      await loadAll();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  }
-
-  async function handleDeleteSecret(id: string) {
-    setError("");
-    try {
-      await apiFetch(`/secrets/${id}`, { method: "DELETE" });
-      setNotice("凭据已删除");
-      await loadAll();
-    } catch (err: any) {
-      setError(err.message);
-    }
-  }
-
   async function handleCreateTenant(e: React.FormEvent) {
     e.preventDefault();
     setError("");
@@ -208,7 +162,6 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
   const tabs: { id: SubTab; label: string; icon: React.ReactNode; show: boolean }[] = [
     { id: "members", label: `团队成员与 RBAC (${members.length})`, icon: <Users className="w-3.5 h-3.5" />, show: true },
     { id: "api_keys", label: `API Keys (${apiKeys.length})`, icon: <KeyRound className="w-3.5 h-3.5" />, show: true },
-    { id: "secrets", label: `加密凭据 Vault (${secrets.length})`, icon: <Lock className="w-3.5 h-3.5" />, show: true },
     { id: "tenants", label: `租户管理 (${tenants.length})`, icon: <Building2 className="w-3.5 h-3.5" />, show: isPlatformAdmin },
   ];
 
@@ -217,10 +170,10 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold text-white flex items-center gap-2">
-            <Shield className="w-5 h-5 text-indigo-400" /> IAM、多租户与凭据管理
+            <Shield className="w-5 h-5 text-indigo-400" /> IAM 与多租户管理
           </h2>
           <p className="text-xs text-zinc-400 mt-0.5">
-            管理租户隔离、RBAC 成员权限、外部程序接入 API Key 与 AES-256-GCM 凭据保险箱
+            管理租户隔离、RBAC 成员权限与外部程序接入 API Key（加密凭据已独立至左侧「凭据保险箱」）
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -232,11 +185,6 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
           {subTab === "api_keys" && (
             <button onClick={() => { setCreatedPlainKey(""); setShowKeyModal(true); }} className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-medium px-3.5 py-2 rounded-lg">
               <Plus className="w-3.5 h-3.5" /> 生成 API Key
-            </button>
-          )}
-          {subTab === "secrets" && (
-            <button onClick={() => setShowSecretModal(true)} className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-medium px-3.5 py-2 rounded-lg">
-              <Plus className="w-3.5 h-3.5" /> 新建加密凭据
             </button>
           )}
           {subTab === "tenants" && isPlatformAdmin && (
@@ -352,37 +300,7 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
         </div>
       )}
 
-      {/* Tab 3: Secrets Vault */}
-      {subTab === "secrets" && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {secrets.map((s) => (
-            <div key={s.id} className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 flex flex-col justify-between space-y-2">
-              <div>
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-sm text-white flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-amber-400" /> {s.name}
-                  </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-indigo-300">{s.scope}</span>
-                </div>
-                <p className="text-xs text-zinc-400 mt-1">{s.description || "AES-256-GCM 加密凭据"}</p>
-              </div>
-              <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-500">
-                <span>key_version: v{s.key_version}</span>
-                <button onClick={() => handleDeleteSecret(s.id)} className="text-zinc-400 hover:text-rose-400">
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ))}
-          {secrets.length === 0 && (
-            <div className="col-span-full text-xs text-zinc-500 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-xl p-8 text-center">
-              暂无加密凭据。
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Tab 4: Tenants (Platform Admin) */}
+      {/* Tab 3: Tenants (Platform Admin) */}
       {subTab === "tenants" && isPlatformAdmin && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {tenants.map((t) => (
@@ -469,37 +387,6 @@ export function IamPanel({ tenantId, isPlatformAdmin, onTenantsChanged }: IamPan
             </div>
           </form>
         )}
-      </Modal>
-
-      {/* Modal: Create Secret */}
-      <Modal open={showSecretModal} title="新建加密凭据（Vault）" subtitle="可用于 Model Provider、MCP Server、HTTP Tool 或私有 GitHub 仓库" onClose={() => setShowSecretModal(false)}>
-        <form onSubmit={handleCreateSecret} className="space-y-3.5">
-          {isPlatformAdmin && (
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">作用域</label>
-              <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={sScope} onChange={(e) => setSScope(e.target.value)}>
-                <option value="tenant">当前租户私有 (tenant)</option>
-                <option value="global">全局共享 (global)</option>
-              </select>
-            </div>
-          )}
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">凭据名称</label>
-            <input required className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="github-pat / mcp-bearer" value={sName} onChange={(e) => setSName(e.target.value)} />
-          </div>
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">Token / API Key 明文</label>
-            <input required type="password" className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={sKeyVal} onChange={(e) => setSKeyVal(e.target.value)} />
-          </div>
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">备注（可选）</label>
-            <input className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={sDesc} onChange={(e) => setSDesc(e.target.value)} />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setShowSecretModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800">取消</button>
-            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">加密保存</button>
-          </div>
-        </form>
       </Modal>
 
       {/* Modal: Create Tenant */}

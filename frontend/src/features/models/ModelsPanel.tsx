@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
-import { CheckCircle2, Cpu, KeyRound, Plug, Plus, RefreshCw, Trash2, XCircle } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { CheckCircle2, Cpu, KeyRound, Pencil, Plug, Plus, RefreshCw, Trash2, XCircle } from "lucide-react";
 import { ConfirmModal } from "../../components/ConfirmModal";
 import { Modal } from "../../components/Modal";
 import { Toast } from "../../components/Toast";
 import { apiFetch } from "../../lib/api";
+import { sortSecretsByPreferredCategory } from "../../lib/secrets";
 
 interface ModelsPanelProps {
   tenantId: string;
@@ -26,7 +27,9 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
 
   // Modals
   const [showProviderModal, setShowProviderModal] = useState(false);
+  const [editingProvider, setEditingProvider] = useState<any | null>(null);
   const [showModelModal, setShowModelModal] = useState(false);
+  const [editingModel, setEditingModel] = useState<any | null>(null);
   const [showSecretModal, setShowSecretModal] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<{ kind: "provider" | "model"; item: any } | null>(null);
 
@@ -81,6 +84,63 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
     if (tenantId) loadAll();
   }, [tenantId]);
 
+  const { matched: llmSecrets, others: otherSecrets } = useMemo(
+    () => sortSecretsByPreferredCategory(secrets, "llm_api_key"),
+    [secrets],
+  );
+
+  function openCreateProvider() {
+    setEditingProvider(null);
+    setPScope("tenant");
+    setPName("");
+    setPType("openai_compatible");
+    setPBaseUrl("");
+    setPSecretId("");
+    setPInlineApiKey("");
+    setPGcpProject("");
+    setPGcpLocation("us-central1");
+    setShowProviderModal(true);
+  }
+
+  function openEditProvider(p: any) {
+    setEditingProvider(p);
+    setPScope(p.scope || "tenant");
+    setPName(p.name || "");
+    setPType(p.provider_type || "openai_compatible");
+    setPBaseUrl(p.base_url || "");
+    setPSecretId(p.secret_id || "");
+    setPInlineApiKey("");
+    setPGcpProject(p.extra_config?.project_id || "");
+    setPGcpLocation(p.extra_config?.location || "us-central1");
+    setShowProviderModal(true);
+  }
+
+  function openCreateModel() {
+    setEditingModel(null);
+    setMScope("tenant");
+    setMProviderId(providers[0]?.id || "");
+    setMAlias("");
+    setMModelId("");
+    setMDisplayName("");
+    setMContextWindow(128000);
+    setMInPrice("3.0");
+    setMOutPrice("15.0");
+    setShowModelModal(true);
+  }
+
+  function openEditModel(m: any) {
+    setEditingModel(m);
+    setMScope(m.scope || "tenant");
+    setMProviderId(m.provider_id || providers[0]?.id || "");
+    setMAlias(m.alias || "");
+    setMModelId(m.model_id || "");
+    setMDisplayName(m.display_name || "");
+    setMContextWindow(m.context_window || 128000);
+    setMInPrice(String(m.input_price_per_1m ?? "0"));
+    setMOutPrice(String(m.output_price_per_1m ?? "0"));
+    setShowModelModal(true);
+  }
+
   async function handleCreateSecret(e: React.FormEvent) {
     e.preventDefault();
     setError("");
@@ -90,6 +150,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
         body: JSON.stringify({
           scope: sScope,
           name: sName.trim(),
+          category: "llm_api_key",
           description: sDesc.trim() || null,
           data: { api_key: sApiKey.trim() },
         }),
@@ -98,81 +159,105 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
       setSName("");
       setSApiKey("");
       setSDesc("");
-      setNotice("加密凭据已存入 Vault（AES-256-GCM）");
+      setNotice("加密凭据已存入 Vault（模型密钥分类 · AES-256-GCM）");
       await loadAll();
     } catch (err: any) {
       setError(err.message);
     }
   }
 
-  async function handleCreateProvider(e: React.FormEvent) {
+  async function handleSaveProvider(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     try {
       let resolvedSecretId = pSecretId || null;
-      // Convenience: if user typed an inline API key directly, auto-store it in Vault first
       if (!resolvedSecretId && pInlineApiKey.trim()) {
+        const trimmed = pInlineApiKey.trim();
+        const dataPayload =
+          pType === "vertex_ai" && trimmed.startsWith("{")
+            ? { service_account_json: JSON.parse(trimmed) }
+            : { api_key: trimmed };
         const secRes = await apiFetch("/secrets", {
           method: "POST",
           body: JSON.stringify({
-            scope: pScope,
+            scope: editingProvider ? editingProvider.scope : pScope,
             name: `${pName.trim().toLowerCase().replace(/\s+/g, "-")}-key-${Date.now().toString().slice(-4)}`,
+            category: "llm_api_key",
             description: `Auto-created for provider ${pName}`,
-            data: { api_key: pInlineApiKey.trim() },
+            data: dataPayload,
           }),
         });
         resolvedSecretId = secRes.id;
       }
 
-      await apiFetch("/models/providers", {
-        method: "POST",
-        body: JSON.stringify({
-          scope: pScope,
-          name: pName.trim(),
-          provider_type: pType,
-          base_url: pType === "vertex_ai" ? null : pBaseUrl.trim() || null,
-          secret_id: resolvedSecretId,
-          extra_config:
-            pType === "vertex_ai"
-              ? { project_id: pGcpProject.trim(), location: pGcpLocation.trim() || "us-central1" }
-              : {},
-        }),
-      });
+      const payload: Record<string, any> = {
+        name: pName.trim(),
+        provider_type: pType,
+        base_url: pType === "vertex_ai" ? null : pBaseUrl.trim() || null,
+        secret_id: resolvedSecretId,
+        extra_config:
+          pType === "vertex_ai"
+            ? { project_id: pGcpProject.trim(), location: pGcpLocation.trim() || "us-central1" }
+            : {},
+      };
+
+      if (editingProvider) {
+        await apiFetch(`/models/providers/${editingProvider.id}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        setNotice(`Model Provider「${pName.trim()}」已更新`);
+      } else {
+        await apiFetch("/models/providers", {
+          method: "POST",
+          body: JSON.stringify({ scope: pScope, ...payload }),
+        });
+        setNotice("Model Provider 创建成功");
+      }
       setShowProviderModal(false);
+      setEditingProvider(null);
       setPName("");
       setPBaseUrl("");
       setPSecretId("");
       setPInlineApiKey("");
       setPGcpProject("");
-      setNotice("Model Provider 创建成功");
       await loadAll();
     } catch (err: any) {
       setError(err.message);
     }
   }
 
-  async function handleCreateModelConfig(e: React.FormEvent) {
+  async function handleSaveModelConfig(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     try {
-      await apiFetch("/models/configs", {
-        method: "POST",
-        body: JSON.stringify({
-          scope: mScope,
-          provider_id: mProviderId,
-          alias: mAlias.trim(),
-          model_id: mModelId.trim(),
-          display_name: mDisplayName.trim() || mModelId.trim(),
-          context_window: Number(mContextWindow),
-          input_price_per_1m: mInPrice,
-          output_price_per_1m: mOutPrice,
-        }),
-      });
+      const payload = {
+        provider_id: mProviderId,
+        alias: mAlias.trim(),
+        model_id: mModelId.trim(),
+        display_name: mDisplayName.trim() || mModelId.trim(),
+        context_window: Number(mContextWindow),
+        input_price_per_1m: mInPrice,
+        output_price_per_1m: mOutPrice,
+      };
+      if (editingModel) {
+        await apiFetch(`/models/configs/${editingModel.id}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        setNotice(`逻辑模型「${payload.display_name}」已更新`);
+      } else {
+        await apiFetch("/models/configs", {
+          method: "POST",
+          body: JSON.stringify({ scope: mScope, ...payload }),
+        });
+        setNotice("逻辑模型配置创建成功");
+      }
       setShowModelModal(false);
+      setEditingModel(null);
       setMAlias("");
       setMModelId("");
       setMDisplayName("");
-      setNotice("逻辑模型配置创建成功");
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -231,13 +316,13 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
             <KeyRound className="w-3.5 h-3.5 text-amber-400" /> 新建凭据 ({secrets.length})
           </button>
           <button
-            onClick={() => setShowProviderModal(true)}
+            onClick={openCreateProvider}
             className="flex items-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium px-3 py-2 rounded-lg"
           >
             <Plug className="w-3.5 h-3.5 text-emerald-400" /> 新建 Provider
           </button>
           <button
-            onClick={() => setShowModelModal(true)}
+            onClick={openCreateModel}
             disabled={providers.length === 0}
             className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-xs font-medium px-3.5 py-2 rounded-lg"
           >
@@ -261,11 +346,26 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
               <div key={p.id} className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-sm text-white">{p.name}</span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-emerald-300">{p.scope}</span>
-                    <button onClick={() => setConfirmDelete({ kind: "provider", item: p })} className="text-zinc-500 hover:text-rose-400 p-1 rounded" title="删除 Provider">
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {(p.scope === "tenant" || isPlatformAdmin) && (
+                      <>
+                        <button
+                          onClick={() => openEditProvider(p)}
+                          className="text-zinc-400 hover:text-indigo-300 p-1 rounded"
+                          title="编辑 Provider"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => setConfirmDelete({ kind: "provider", item: p })}
+                          className="text-zinc-500 hover:text-rose-400 p-1 rounded"
+                          title="删除 Provider"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="text-xs text-indigo-300">{p.provider_type}</div>
@@ -309,11 +409,26 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
             <div key={m.id} className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="font-medium text-sm text-white">{m.display_name}</span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-indigo-300">{m.scope}</span>
-                  <button onClick={() => setConfirmDelete({ kind: "model", item: m })} className="text-zinc-500 hover:text-rose-400 p-1 rounded" title="删除模型配置">
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {(m.scope === "tenant" || isPlatformAdmin) && (
+                    <>
+                      <button
+                        onClick={() => openEditModel(m)}
+                        className="text-zinc-400 hover:text-indigo-300 p-1 rounded"
+                        title="编辑模型配置"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setConfirmDelete({ kind: "model", item: m })}
+                        className="text-zinc-500 hover:text-rose-400 p-1 rounded"
+                        title="删除模型配置"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
               <div className="text-xs text-indigo-300">
@@ -363,9 +478,14 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
         </form>
       </Modal>
 
-      {/* Modal: Create Provider */}
-      <Modal open={showProviderModal} title="新建 Model Provider" subtitle="支持标准提供商或企业内部 OpenAI 兼容网关" onClose={() => setShowProviderModal(false)}>
-        <form onSubmit={handleCreateProvider} className="space-y-4">
+      {/* Modal: Create / Edit Provider */}
+      <Modal
+        open={showProviderModal}
+        title={editingProvider ? `编辑 Model Provider — ${editingProvider.name}` : "新建 Model Provider"}
+        subtitle="支持标准提供商或企业内部 OpenAI 兼容网关"
+        onClose={() => setShowProviderModal(false)}
+      >
+        <form onSubmit={handleSaveProvider} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-zinc-400 mb-1">连接名称</label>
@@ -380,7 +500,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
               </select>
             </div>
           </div>
-          {isPlatformAdmin && (
+          {!editingProvider && isPlatformAdmin && (
             <div>
               <label className="block text-xs text-zinc-400 mb-1">作用域</label>
               <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={pScope} onChange={(e) => setPScope(e.target.value)}>
@@ -407,12 +527,23 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
             </div>
           )}
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">选择已有 Vault 凭据</label>
+            <label className="block text-xs text-zinc-400 mb-1">选择 Vault 凭据（优先显示模型密钥类）</label>
             <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={pSecretId} onChange={(e) => setPSecretId(e.target.value)}>
               <option value="">-- 不选（或在下方直接填 API Key 自动加密）--</option>
-              {secrets.map((s) => (
-                <option key={s.id} value={s.id}>{s.name} ({s.scope})</option>
-              ))}
+              {llmSecrets.length > 0 && (
+                <optgroup label="推荐：模型密钥 / GCP SA">
+                  {llmSecrets.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name} ({s.scope})</option>
+                  ))}
+                </optgroup>
+              )}
+              {otherSecrets.length > 0 && (
+                <optgroup label="其他分类凭据">
+                  {otherSecrets.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name} ({s.scope} · {s.category})</option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
           {!pSecretId && (
@@ -431,14 +562,21 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
           )}
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setShowProviderModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800 hover:bg-zinc-700">取消</button>
-            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">创建 Provider</button>
+            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">
+              {editingProvider ? "保存修改" : "创建 Provider"}
+            </button>
           </div>
         </form>
       </Modal>
 
-      {/* Modal: Create Model Config */}
-      <Modal open={showModelModal} title="新建逻辑模型（Model Config）" subtitle="租户级同名 alias 运行时自动覆盖全局 alias，并按单价自动计费" onClose={() => setShowModelModal(false)}>
-        <form onSubmit={handleCreateModelConfig} className="space-y-4">
+      {/* Modal: Create / Edit Model Config */}
+      <Modal
+        open={showModelModal}
+        title={editingModel ? `编辑逻辑模型 — ${editingModel.display_name}` : "新建逻辑模型（Model Config）"}
+        subtitle="租户级同名 alias 运行时自动覆盖全局 alias，并按单价自动计费"
+        onClose={() => setShowModelModal(false)}
+      >
+        <form onSubmit={handleSaveModelConfig} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-zinc-400 mb-1">所属 Provider</label>
@@ -448,7 +586,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
                 ))}
               </select>
             </div>
-            {isPlatformAdmin && (
+            {!editingModel && isPlatformAdmin && (
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">作用域</label>
                 <select className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mScope} onChange={(e) => setMScope(e.target.value)}>
@@ -475,22 +613,24 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
             </div>
             <div>
               <label className="block text-xs text-zinc-400 mb-1">上下文窗口</label>
-              <input type="number" className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mContextWindow} onChange={(e) => setMContextWindow(Number(e.target.value))} />
+              <input type="number" min={1} className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mContextWindow} onChange={(e) => setMContextWindow(Number(e.target.value))} />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-zinc-400 mb-1">输入单价 (USD / 1M Tokens)</label>
-              <input className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mInPrice} onChange={(e) => setMInPrice(e.target.value)} />
+              <input type="number" step="0.0001" min={0} className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mInPrice} onChange={(e) => setMInPrice(e.target.value)} />
             </div>
             <div>
               <label className="block text-xs text-zinc-400 mb-1">输出单价 (USD / 1M Tokens)</label>
-              <input className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mOutPrice} onChange={(e) => setMOutPrice(e.target.value)} />
+              <input type="number" step="0.0001" min={0} className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" value={mOutPrice} onChange={(e) => setMOutPrice(e.target.value)} />
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setShowModelModal(false)} className="px-4 py-2 text-xs rounded-lg bg-zinc-800 hover:bg-zinc-700">取消</button>
-            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500">保存模型</button>
+            <button type="submit" className="px-4 py-2 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">
+              {editingModel ? "保存修改" : "保存模型"}
+            </button>
           </div>
         </form>
       </Modal>

@@ -20,7 +20,7 @@ import { apiFetch } from "../../lib/api";
 interface DashboardPanelProps {
   tenantId: string;
   onInspectTrace: (traceId: string) => void;
-  onNavigate: (tab: "chat" | "agents" | "skills" | "tools" | "models" | "traces" | "billing" | "iam") => void;
+  onNavigate: (tab: "chat" | "agents" | "skills" | "mcp" | "tools" | "models" | "traces" | "billing" | "vault" | "iam") => void;
 }
 
 export function DashboardPanel({ tenantId, onInspectTrace, onNavigate }: DashboardPanelProps) {
@@ -257,7 +257,7 @@ export function DashboardPanel({ tenantId, onInspectTrace, onNavigate }: Dashboa
             </button>
 
             <button
-              onClick={() => onNavigate("tools")}
+              onClick={() => onNavigate("mcp")}
               className="bg-zinc-950/70 hover:bg-zinc-900 border border-zinc-800 rounded-xl p-3 text-left transition group"
             >
               <div className="flex items-center justify-between text-emerald-400 mb-2">

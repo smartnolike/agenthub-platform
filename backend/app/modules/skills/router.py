@@ -11,13 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db, utcnow
 from app.core.exceptions import AppError
 from app.core.storage import get_storage
+from app.modules.agents.models import Agent, AgentSkillBinding
 from app.modules.iam.deps import RequestContext, decrypt_secret, require_role, resolve_scope_and_tenant
 from app.modules.skills.models import Skill, SkillVersion
 from app.modules.skills.parser import (
+    discover_skills_in_github_repo,
     extract_uploaded_archive,
+    fetch_multiple_skills_from_github,
     fetch_skill_from_github,
     pack_files_to_tar_gz,
     parse_skill_markdown,
+    slugify_skill,
 )
 
 router = APIRouter(prefix="/skills", tags=["Skill Market"])
@@ -52,6 +56,29 @@ class GithubImportRequest(BaseModel):
     github_secret_id: uuid.UUID | None = None
     version_label: str = "1.0.0"
     tags: list[str] = Field(default_factory=list)
+
+
+class GithubDiscoverRequest(BaseModel):
+    scope: str = Field(default="tenant", pattern="^(global|tenant)$")
+    github_repo_url: str
+    github_branch: str | None = None
+    root_subpath: str = "skills"
+    github_secret_id: uuid.UUID | None = None
+
+
+class GithubBatchSyncItem(BaseModel):
+    subpath: str
+    slug: str | None = None
+    kind: str = Field(default="progressive", pattern="^(inline|progressive)$")
+
+
+class GithubBatchSyncRequest(BaseModel):
+    scope: str = Field(default="tenant", pattern="^(global|tenant)$")
+    github_repo_url: str
+    github_branch: str | None = None
+    root_subpath: str = "skills"
+    github_secret_id: uuid.UUID | None = None
+    items: list[GithubBatchSyncItem] = Field(min_length=1)
 
 
 class RollbackRequest(BaseModel):
@@ -97,6 +124,8 @@ async def list_skills(
                 "kind": s.kind,
                 "source_type": s.source_type,
                 "github_repo_url": s.github_repo_url,
+                "github_branch": s.github_branch,
+                "github_subpath": s.github_subpath,
                 "published_version_id": str(s.published_version_id) if s.published_version_id else None,
                 "latest_version_number": s.latest_version_number,
                 "tags": s.tags,
@@ -104,6 +133,289 @@ async def list_skills(
             }
             for s in skills
         ]
+    }
+
+
+@router.post("/github/discover")
+async def discover_github_skills(
+    body: GithubDiscoverRequest,
+    ctx: RequestContext = Depends(require_role("developer", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Scan a GitHub repository directory (e.g., master/skills) and list all SKILL.md subdirectories with sync state."""
+    resolved_scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
+    gh_token = None
+    if body.github_secret_id:
+        sec = await decrypt_secret(db, body.github_secret_id, ctx.tenant_id)
+        gh_token = sec.get("token") or sec.get("api_key")
+
+    discovered = await discover_skills_in_github_repo(
+        body.github_repo_url,
+        branch=body.github_branch,
+        root_subpath=body.root_subpath,
+        github_token=gh_token,
+    )
+
+    # Match against existing skills in the target scope to annotate new / update / up_to_date
+    stmt = select(Skill).where(Skill.enabled.is_(True), Skill.scope == resolved_scope)
+    if resolved_scope == "tenant":
+        stmt = stmt.where(Skill.tenant_id == tenant_id)
+    existing_skills = list((await db.execute(stmt)).scalars())
+    by_slug = {s.slug: s for s in existing_skills}
+    by_subpath = {
+        (s.github_repo_url or "").rstrip("/").lower() + "::" + (s.github_subpath or "").strip("/"): s
+        for s in existing_skills
+        if s.source_type == "github"
+    }
+
+    pub_ver_ids = [s.published_version_id for s in existing_skills if s.published_version_id]
+    commit_by_ver_id: dict[uuid.UUID, str | None] = {}
+    if pub_ver_ids:
+        v_rows = (await db.execute(select(SkillVersion).where(SkillVersion.id.in_(pub_ver_ids)))).scalars().all()
+        commit_by_ver_id = {v.id: v.commit_sha for v in v_rows}
+
+    norm_repo = discovered["repo_url"].rstrip("/").lower()
+    enriched: list[dict] = []
+    for item in discovered["items"]:
+        match = by_subpath.get(f"{norm_repo}::{item['subpath'].strip('/')}") or by_slug.get(item["slug"])
+        if match:
+            cur_sha = commit_by_ver_id.get(match.published_version_id) if match.published_version_id else None
+            sync_state = "up_to_date" if (cur_sha and cur_sha == discovered["commit_sha"]) else "update"
+            enriched.append(
+                {
+                    **item,
+                    "sync_state": sync_state,
+                    "existing_skill_id": str(match.id),
+                    "existing_commit_sha": cur_sha,
+                }
+            )
+        else:
+            enriched.append(
+                {
+                    **item,
+                    "sync_state": "new",
+                    "existing_skill_id": None,
+                    "existing_commit_sha": None,
+                }
+            )
+
+    discovered["items"] = enriched
+    return discovered
+
+
+@router.post("/github/batch-sync", status_code=201)
+async def batch_sync_github_skills(
+    body: GithubBatchSyncRequest,
+    ctx: RequestContext = Depends(require_role("developer", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    """Batch import or update selected skills from a GitHub repository directory in one tree scan."""
+    resolved_scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
+    gh_token = None
+    if body.github_secret_id:
+        sec = await decrypt_secret(db, body.github_secret_id, ctx.tenant_id)
+        gh_token = sec.get("token") or sec.get("api_key")
+
+    subpaths = [it.subpath.strip("/") for it in body.items]
+    resolved_branch, commit_sha, files_by_subpath = await fetch_multiple_skills_from_github(
+        body.github_repo_url,
+        subpaths=subpaths,
+        branch=body.github_branch,
+        github_token=gh_token,
+    )
+
+    stmt = select(Skill).where(Skill.enabled.is_(True), Skill.scope == resolved_scope)
+    if resolved_scope == "tenant":
+        stmt = stmt.where(Skill.tenant_id == tenant_id)
+    existing_skills = list((await db.execute(stmt)).scalars())
+    by_slug = {s.slug: s for s in existing_skills}
+    norm_repo = body.github_repo_url.strip().rstrip("/").lower()
+    by_subpath = {
+        (s.github_repo_url or "").rstrip("/").lower() + "::" + (s.github_subpath or "").strip("/"): s
+        for s in existing_skills
+        if s.source_type == "github"
+    }
+
+    created = updated = skipped = failed = 0
+    results: list[dict] = []
+
+    for item in body.items:
+        clean_sp = item.subpath.strip("/")
+        files = files_by_subpath.get(clean_sp) or {}
+        if not files:
+            failed += 1
+            results.append({"subpath": clean_sp, "status": "error", "error": "No files found or >100 files limit"})
+            continue
+
+        try:
+            skill_md_bytes = files.get("SKILL.md") or files.get("skill.md") or next(iter(files.values()))
+            meta, md_body = parse_skill_markdown(skill_md_bytes.decode("utf-8", errors="replace"))
+            tar_bytes, sha, manifest = pack_files_to_tar_gz(files)
+            leaf = clean_sp.split("/")[-1] if clean_sp else "github-skill"
+            derived_slug = slugify_skill(item.slug or str(meta.get("name") or leaf))
+            skill_name = str(meta.get("name") or leaf)
+            skill_desc = str(meta.get("description") or f"Imported from {body.github_repo_url} ({clean_sp})")
+
+            existing = by_subpath.get(f"{norm_repo}::{clean_sp}") or by_slug.get(derived_slug)
+            if existing:
+                cur_ver = await db.get(SkillVersion, existing.published_version_id) if existing.published_version_id else None
+                if cur_ver and cur_ver.commit_sha == commit_sha:
+                    skipped += 1
+                    results.append(
+                        {"subpath": clean_sp, "slug": existing.slug, "skill_id": str(existing.id), "status": "skipped"}
+                    )
+                    continue
+
+                next_num = existing.latest_version_number + 1
+                uri = await get_storage().put_bytes(f"skills/{existing.id}/v{next_num}.tar.gz", tar_bytes)
+                ver = SkillVersion(
+                    skill_id=existing.id,
+                    version_number=next_num,
+                    version_label=f"v{next_num}-{commit_sha[:7]}",
+                    status="published",
+                    content_sha256=sha,
+                    inline_content=md_body,
+                    frontmatter=meta,
+                    artifact_uri=uri,
+                    file_manifest=manifest,
+                    commit_sha=commit_sha,
+                    changelog=f"Batch synced from GitHub ({resolved_branch}@{commit_sha[:8]})",
+                    published_by=ctx.user_id,
+                    published_at=utcnow(),
+                    created_by=ctx.user_id,
+                )
+                db.add(ver)
+                await db.flush()
+                existing.name = skill_name
+                existing.description = skill_desc
+                existing.source_type = "github"
+                existing.github_repo_url = body.github_repo_url.strip().rstrip("/")
+                existing.github_branch = resolved_branch
+                existing.github_subpath = clean_sp
+                existing.github_secret_id = body.github_secret_id
+                existing.latest_version_number = next_num
+                existing.published_version_id = ver.id
+                updated += 1
+                results.append(
+                    {
+                        "subpath": clean_sp,
+                        "slug": existing.slug,
+                        "skill_id": str(existing.id),
+                        "version_label": ver.version_label,
+                        "status": "updated",
+                    }
+                )
+            else:
+                skill = Skill(
+                    scope=resolved_scope,
+                    tenant_id=tenant_id,
+                    slug=derived_slug,
+                    name=skill_name,
+                    description=skill_desc,
+                    kind=item.kind,
+                    source_type="github",
+                    github_repo_url=body.github_repo_url.strip().rstrip("/"),
+                    github_branch=resolved_branch,
+                    github_subpath=clean_sp,
+                    github_secret_id=body.github_secret_id,
+                    latest_version_number=1,
+                    created_by=ctx.user_id,
+                )
+                db.add(skill)
+                await db.flush()
+                uri = await get_storage().put_bytes(f"skills/{skill.id}/v1.tar.gz", tar_bytes)
+                ver = SkillVersion(
+                    skill_id=skill.id,
+                    version_number=1,
+                    version_label=f"v1-{commit_sha[:7]}",
+                    status="published",
+                    content_sha256=sha,
+                    inline_content=md_body,
+                    frontmatter=meta,
+                    artifact_uri=uri,
+                    file_manifest=manifest,
+                    commit_sha=commit_sha,
+                    changelog=f"Batch imported from GitHub ({resolved_branch}@{commit_sha[:8]})",
+                    published_by=ctx.user_id,
+                    published_at=utcnow(),
+                    created_by=ctx.user_id,
+                )
+                db.add(ver)
+                await db.flush()
+                skill.published_version_id = ver.id
+                by_slug[skill.slug] = skill
+                by_subpath[f"{norm_repo}::{clean_sp}"] = skill
+                created += 1
+                results.append(
+                    {
+                        "subpath": clean_sp,
+                        "slug": skill.slug,
+                        "skill_id": str(skill.id),
+                        "version_label": ver.version_label,
+                        "status": "created",
+                    }
+                )
+        except Exception as exc:
+            failed += 1
+            results.append({"subpath": clean_sp, "status": "error", "error": str(exc)})
+
+    await db.commit()
+    return {
+        "branch": resolved_branch,
+        "commit_sha": commit_sha,
+        "created": created,
+        "updated": updated,
+        "skipped": skipped,
+        "failed": failed,
+        "results": results,
+    }
+
+
+@router.get("/{skill_id}")
+async def get_skill_detail(
+    skill_id: uuid.UUID,
+    ctx: RequestContext = Depends(require_role("member")),
+    db: AsyncSession = Depends(get_db),
+):
+    skill = await _get_visible_skill(db, skill_id, ctx)
+    bindings = (
+        await db.execute(
+            select(AgentSkillBinding, Agent)
+            .join(Agent, Agent.id == AgentSkillBinding.agent_id)
+            .where(
+                AgentSkillBinding.skill_id == skill.id,
+                AgentSkillBinding.enabled.is_(True),
+                Agent.status != "archived",
+                or_(Agent.scope == "global", Agent.tenant_id == ctx.tenant_id),
+            )
+        )
+    ).all()
+
+    return {
+        "id": str(skill.id),
+        "scope": skill.scope,
+        "slug": skill.slug,
+        "name": skill.name,
+        "description": skill.description,
+        "kind": skill.kind,
+        "source_type": skill.source_type,
+        "github_repo_url": skill.github_repo_url,
+        "github_branch": skill.github_branch,
+        "github_subpath": skill.github_subpath,
+        "published_version_id": str(skill.published_version_id) if skill.published_version_id else None,
+        "latest_version_number": skill.latest_version_number,
+        "tags": skill.tags,
+        "updated_at": skill.updated_at,
+        "bound_agents": [
+            {
+                "agent_id": str(ag.id),
+                "name": ag.name,
+                "slug": ag.slug,
+                "scope": ag.scope,
+                "pinned_version_id": str(b.pinned_version_id) if b.pinned_version_id else None,
+            }
+            for b, ag in bindings
+        ],
     }
 
 
@@ -326,7 +638,8 @@ async def list_skill_versions(
                 "status": v.status,
                 "commit_sha": v.commit_sha,
                 "changelog": v.changelog,
-                "file_manifest": v.file_manifest,
+                "frontmatter": v.frontmatter or {},
+                "file_manifest": v.file_manifest or [],
                 "published_at": v.published_at,
             }
             for v in res.scalars()
@@ -347,7 +660,11 @@ async def read_skill_version_file(
     if not ver or ver.skill_id != skill_id:
         raise AppError("RESOURCE_NOT_FOUND", "Skill version not found", 404)
     if not path:
-        return {"file_manifest": ver.file_manifest, "inline_content": ver.inline_content}
+        return {
+            "file_manifest": ver.file_manifest or [],
+            "inline_content": ver.inline_content or "",
+            "frontmatter": ver.frontmatter or {},
+        }
     if not ver.artifact_uri:
         raise AppError("RESOURCE_NOT_FOUND", "No archive artifact for this skill version", 404)
 

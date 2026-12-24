@@ -134,11 +134,10 @@ flowchart TD
 | **纯指令型** | `inline` | 主体内容直接存于 PG（Markdown 文本 + 变量模板） | 直接拼接进 Agent System Prompt 的 `<skills_instructions>` 区块 | 代码规范、回复风格、审批 SOP、领域规则 |
 | **渐进式** | `progressive` | `SKILL.md`（YAML Frontmatter 元数据 + 指令正文）+ `references/` + `scripts/` 打包存于对象存储 | **两阶段按需加载**：启动时仅注入极简目录（`name` + `description`）；运行时提供内置工具 `load_skill(name)` / `read_skill_file(name, path)`，由 Agent 按需读取正文与脚本 | 复杂工作流、带参考文档和可执行脚本的专业技能包 |
 
-* **GitHub 解析管线（GitHub Importer）**：
-  1. 支持输入仓库 URL（含分支/Tag/子目录路径，如 `https://github.com/org/repo/tree/main/skills/sql-audit`）及可选的租户级 GitHub PAT（用于企业私有仓库）。
-  2. 后台 Worker 通过 GitHub API / 浅克隆拉取目标目录，校验 `SKILL.md` Frontmatter（或识别为纯指令 Markdown），扫描文件大小与非法路径（防路径穿越 `../`）。
-  3. 计算内容 SHA-256，生成不可变版本快照（`skill_versions`），资源包归档至对象存储，元数据入库。
-  4. 支持一键 **Sync（检查更新并发布新版本）**，Agent 可锁定特定版本或跟随 `latest`。
+* **GitHub 解析与 Monorepo 批量同步管线（GitHub Importer）**：
+  1. 支持**单个 Skill 导入**（仓库 URL + 分支/子目录，如 `https://github.com/org/repo/tree/master/skills/sql-audit`）以及**仓库目录批量同步（Monorepo Sync）**——调用 `POST /skills/github/discover` 一次性扫描指定分支（留空自动探测默认分支）及根目录（如 `skills`）下所有含 `SKILL.md` 的子目录并标注 `new` / `update` / `up_to_date` 状态，勾选后通过 `POST /skills/github/batch-sync` 单次拉树批量创建或更新（Commit 未变自动幂等跳过）。
+  2. 校验 `SKILL.md` Frontmatter，扫描非法路径（防路径穿越 `../`），计算内容 SHA-256 生成不可变 `skill_versions` 快照并归档对象存储；控制台提供**类 GitHub 文件树 + Markdown 富文本 / 源码切换**详情预览页。
+  3. 支持一键 **Sync（检查更新并发布新版本）** 与历史版本一键回滚，Agent 可锁定特定版本或跟随 `latest`。
 
 ---
 

@@ -1,12 +1,17 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
+  ArrowLeft,
   Bot,
   Box,
   Check,
   Copy,
+  Cpu,
+  Eye,
   Globe,
   History,
   Layers,
+  MessageSquare,
   Play,
   Plus,
   Rocket,
@@ -29,6 +34,8 @@ import { apiFetch, getAuth } from "../../lib/api";
 interface AgentsPanelProps {
   tenantId: string;
   isPlatformAdmin: boolean;
+  onChatWithAgent?: (agentId: string) => void;
+  onOpenTraces?: () => void;
 }
 
 interface SandboxPolicyState {
@@ -154,7 +161,7 @@ const DEFAULT_SANDBOX: SandboxPolicyState = {
   network_egress: "restricted",
 };
 
-export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
+export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpenTraces }: AgentsPanelProps) {
   const [agents, setAgents] = useState<any[]>([]);
   const [models, setModels] = useState<any[]>([]);
   const [skills, setSkills] = useState<any[]>([]);
@@ -166,6 +173,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
   const [notice, setNotice] = useState("");
   const [confirmDeleteAgent, setConfirmDeleteAgent] = useState<any>(null);
   const [confirmForkAgent, setConfirmForkAgent] = useState<any>(null);
+
+  // Full-width Agent Detail Preview
+  const [detailAgent, setDetailAgent] = useState<any | null>(null);
+  const [detailVersions, setDetailVersions] = useState<any[]>([]);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [expandedDetailMcps, setExpandedDetailMcps] = useState<Record<string, boolean>>({});
 
   // Create Agent Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -276,6 +289,20 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
       await loadAll();
     } catch (err: any) {
       setError(err.message);
+    }
+  }
+
+  async function openAgentDetail(agent: any) {
+    setError("");
+    try {
+      const [detail, vData] = await Promise.all([
+        apiFetch(`/agents/${agent.id}`),
+        apiFetch(`/agents/${agent.id}/versions`),
+      ]);
+      setDetailAgent(detail);
+      setDetailVersions(vData.items || []);
+    } catch (e: any) {
+      setError(e.message);
     }
   }
 
@@ -443,9 +470,13 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
           ),
         }),
       ]);
+      const savedAgentId = editAgent.id;
       setEditAgent(null);
       setNotice("Agent 草稿配置与能力绑定已保存（如需线上生效请点击发布版本）");
       await loadAll();
+      if (detailAgent?.id === savedAgentId) {
+        await openAgentDetail({ id: savedAgentId });
+      }
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -479,6 +510,9 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
       setNotice(`已发布不可变快照 ${res.version_label} 并设为线上生效版`);
       await loadAll();
       await openVersions({ ...versionAgent, latest_version_number: res.version_number });
+      if (detailAgent?.id === versionAgent.id) {
+        await openAgentDetail(versionAgent);
+      }
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -497,6 +531,9 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
       setNotice(`Agent 线上版本已回滚至 ${res.version_label}`);
       await openVersions(versionAgent);
       await loadAll();
+      if (detailAgent?.id === versionAgent.id) {
+        await openAgentDetail(versionAgent);
+      }
     } catch (err: any) {
       setError(err.message);
     }
@@ -528,6 +565,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
     try {
       await apiFetch(`/agents/${agent.id}`, { method: "DELETE" });
       if (activeAgent?.id === agent.id) setActiveAgent(null);
+      if (detailAgent?.id === agent.id) setDetailAgent(null);
       setNotice(`Agent「${agent.name}」已归档删除`);
       await loadAll();
     } catch (err: any) {
@@ -564,10 +602,381 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
     }
   }
 
+  const modelById = useMemo(() => Object.fromEntries(models.map((m) => [m.id, m])), [models]);
+  const skillById = useMemo(() => Object.fromEntries(skills.map((s) => [s.id, s])), [skills]);
+  const toolById = useMemo(() => Object.fromEntries(tools.map((t) => [t.id, t])), [tools]);
+  const mcpById = useMemo(() => Object.fromEntries(mcps.map((m) => [m.id, m])), [mcps]);
+
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {detailAgent ? (
+        /* ==================== Full-Width Agent Detail View ==================== */
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                onClick={() => setDetailAgent(null)}
+                className="inline-flex items-center gap-1.5 text-xs bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 px-3 py-1.5 rounded-xl transition shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> 返回 Agent Hub
+              </button>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-lg font-semibold text-white truncate">{detailAgent.name}</h2>
+                  <span className="text-[11px] font-mono text-zinc-400 bg-zinc-900 border border-zinc-800 px-2 py-0.5 rounded-full">
+                    {detailAgent.slug}
+                  </span>
+                  <span
+                    className={`text-[10px] px-2 py-0.5 rounded-full border font-medium ${
+                      detailAgent.status === "published"
+                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                        : "bg-zinc-800 text-zinc-400 border-zinc-700"
+                    }`}
+                  >
+                    {detailAgent.status === "published" ? `已发布 v${detailAgent.latest_version_number}` : "草稿态"}
+                  </span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono">
+                    {detailAgent.harness_type}
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-400 mt-0.5">{detailAgent.description || "无描述"}</p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {onChatWithAgent && (
+                <button
+                  onClick={() => onChatWithAgent(detailAgent.id)}
+                  className="inline-flex items-center gap-1.5 text-xs bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-medium px-3.5 py-1.5 rounded-xl transition shadow-md shadow-indigo-600/20"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" /> 去对话测试
+                </button>
+              )}
+              <button
+                onClick={() => openOrchestrate(detailAgent)}
+                className="inline-flex items-center gap-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3 py-1.5 rounded-xl transition"
+              >
+                <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> 编排绑定
+              </button>
+              <button
+                onClick={() => openVersions(detailAgent)}
+                className="inline-flex items-center gap-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3 py-1.5 rounded-xl transition"
+              >
+                <History className="w-3.5 h-3.5 text-emerald-400" /> 发布 / 回滚
+              </button>
+              {onOpenTraces && (
+                <button
+                  onClick={onOpenTraces}
+                  className="inline-flex items-center gap-1.5 text-xs bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 px-3 py-1.5 rounded-xl transition"
+                >
+                  <Activity className="w-3.5 h-3.5 text-amber-400" /> 查看 Trace
+                </button>
+              )}
+            </div>
+          </div>
+
+          <Toast message={notice} type="success" onClose={() => setNotice("")} />
+          {error && <div className="text-xs text-rose-300 bg-rose-950/50 border border-rose-800/80 rounded-xl p-3">{error}</div>}
+
+          {/* Summary Row: Model + Sandbox + Counts */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-1.5">
+              <div className="text-[10px] uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-indigo-400" /> 默认逻辑模型
+              </div>
+              {detailAgent.default_model_id && modelById[detailAgent.default_model_id] ? (
+                <>
+                  <div className="text-sm font-semibold text-white">{modelById[detailAgent.default_model_id].display_name}</div>
+                  <div className="text-[11px] font-mono text-indigo-300">
+                    {modelById[detailAgent.default_model_id].alias} → {modelById[detailAgent.default_model_id].model_id}
+                  </div>
+                </>
+              ) : (
+                <div className="text-xs text-zinc-400">未绑定（使用 Dry-Run 或对话页临时覆盖）</div>
+              )}
+            </div>
+
+            <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-1.5">
+              <div className="text-[10px] uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                <Terminal className="w-3.5 h-3.5 text-emerald-400" /> 沙盒执行策略
+              </div>
+              {detailAgent.sandbox_policy?.enabled ? (
+                <>
+                  <div className="text-sm font-semibold text-emerald-300">
+                    已启用 · {detailAgent.sandbox_policy.provider || "gke_agent_sandbox"}
+                  </div>
+                  <div className="text-[11px] font-mono text-zinc-400 truncate">
+                    {detailAgent.sandbox_policy.provider === "docker"
+                      ? detailAgent.sandbox_policy.image || "python:3.12-slim"
+                      : `WarmPool: ${detailAgent.sandbox_policy.warm_pool || "python-std"}`}{" "}
+                    · egress: {detailAgent.sandbox_policy.network_egress || "restricted"}
+                  </div>
+                </>
+              ) : (
+                <div className="text-xs text-zinc-400">未启用代码沙盒（纯对话与工具调用模式）</div>
+              )}
+            </div>
+
+            {(() => {
+              const enabledToolBindings = (detailAgent.tool_bindings || []).filter((x: any) => x.enabled);
+              const enabledMcpBindings = (detailAgent.mcp_bindings || []).filter((x: any) => x.enabled);
+              let totalEffectiveTools = enabledToolBindings.length;
+              let hitlToolsCount = 0;
+
+              for (const tb of enabledToolBindings) {
+                const t = toolById[tb.custom_tool_id];
+                const isHitl =
+                  tb.require_approval_override !== null && tb.require_approval_override !== undefined
+                    ? Boolean(tb.require_approval_override)
+                    : Boolean(t?.require_approval);
+                if (isHitl) hitlToolsCount += 1;
+              }
+              for (const mb of enabledMcpBindings) {
+                const srv = mcpById[mb.mcp_server_id];
+                const cached: any[] = srv?.cached_tools || [];
+                const allowedSet = Array.isArray(mb.allowed_tools) ? new Set(mb.allowed_tools) : null;
+                const effectiveNames =
+                  cached.length > 0
+                    ? cached.map((ct) => ct.name).filter((n) => n && (allowedSet === null || allowedSet.has(n)))
+                    : Array.isArray(mb.allowed_tools)
+                      ? mb.allowed_tools
+                      : [];
+                const approvalSet = new Set<string>(mb.approval_required_tools || []);
+                totalEffectiveTools += effectiveNames.length;
+                for (const tn of effectiveNames) {
+                  if (approvalSet.has(tn)) hitlToolsCount += 1;
+                }
+              }
+
+              return (
+                <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                    <Box className="w-3.5 h-3.5 text-amber-400" /> 已挂载能力与安全态势
+                  </div>
+                  <div className="text-sm font-semibold text-white font-mono">
+                    {(detailAgent.skill_bindings || []).filter((x: any) => x.enabled).length} Skills ·{" "}
+                    {totalEffectiveTools} 生效 Tools · {enabledMcpBindings.length} MCP
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] flex-wrap">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${
+                        hitlToolsCount > 0
+                          ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                          : "bg-zinc-950 text-zinc-400 border-zinc-800"
+                      }`}
+                    >
+                      <Shield className="w-3 h-3" /> {hitlToolsCount} 个开启 HITL 审批
+                    </span>
+                    <span className="text-zinc-500">· {detailVersions.length} 个发布快照</span>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* System Prompt Preview */}
+          <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl overflow-hidden">
+            <div className="px-4 py-2.5 bg-zinc-950/70 border-b border-zinc-800 flex items-center justify-between">
+              <span className="text-xs font-semibold text-zinc-200">System Prompt（系统人设与指令）</span>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(detailAgent.system_prompt || "").catch(() => {});
+                  setCopiedPrompt(true);
+                  setTimeout(() => setCopiedPrompt(false), 1500);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-white bg-zinc-900 border border-zinc-800 px-2.5 py-1 rounded-lg transition"
+              >
+                {copiedPrompt ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                {copiedPrompt ? "已复制" : "复制"}
+              </button>
+            </div>
+            <pre className="p-4 text-xs font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto">
+              {detailAgent.system_prompt || "（未设置 System Prompt）"}
+            </pre>
+          </div>
+
+          {/* Mounted Capabilities Matrix (3 Columns) */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-2.5">
+              <div className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" /> 已绑定 Skills
+              </div>
+              <div className="space-y-2">
+                {(detailAgent.skill_bindings || []).filter((x: any) => x.enabled).map((sb: any) => {
+                  const sk = skillById[sb.skill_id];
+                  return (
+                    <div key={sb.skill_id} className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-3 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-white truncate">{sk?.name || sb.skill_id}</span>
+                        {sk?.kind && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 font-mono">
+                            {sk.kind}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-zinc-500 font-mono">
+                        {sb.pinned_version_id ? "已锁定指定版本" : "跟随 Skill 最新生效版"}
+                      </div>
+                    </div>
+                  );
+                })}
+                {(detailAgent.skill_bindings || []).filter((x: any) => x.enabled).length === 0 && (
+                  <div className="text-xs text-zinc-500 py-4 text-center">未挂载任何 Skill</div>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-2.5">
+              <div className="text-xs font-semibold text-indigo-300 flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <Wrench className="w-3.5 h-3.5" /> 已绑定自定义 Tools
+                </span>
+                <span className="text-[10px] font-mono text-zinc-500">
+                  {(detailAgent.tool_bindings || []).filter((x: any) => x.enabled).length} 项
+                </span>
+              </div>
+              <div className="space-y-2">
+                {(detailAgent.tool_bindings || []).filter((x: any) => x.enabled).map((tb: any) => {
+                  const t = toolById[tb.custom_tool_id];
+                  const isOverridden =
+                    tb.require_approval_override !== null && tb.require_approval_override !== undefined;
+                  const effectiveApproval = isOverridden
+                    ? Boolean(tb.require_approval_override)
+                    : Boolean(t?.require_approval);
+                  return (
+                    <div key={tb.custom_tool_id} className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-white truncate" title={t?.description || ""}>
+                          {t?.display_name || tb.custom_tool_id}
+                        </span>
+                        {effectiveApproval ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0 font-medium">
+                            <Shield className="w-2.5 h-2.5" /> HITL 需审批
+                          </span>
+                        ) : (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-800 shrink-0">
+                            自动执行
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-500 font-mono">
+                        <span className="truncate">{t ? `${t.tool_type} · ${t.name}` : tb.custom_tool_id}</span>
+                        <span className="shrink-0">{isOverridden ? "编排覆盖" : "工具默认"}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+                {(detailAgent.tool_bindings || []).filter((x: any) => x.enabled).length === 0 && (
+                  <div className="text-xs text-zinc-500 py-4 text-center">未挂载自定义 Tool</div>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-2.5">
+              <div className="text-xs font-semibold text-emerald-300 flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <Server className="w-3.5 h-3.5" /> 已绑定 MCP Servers
+                </span>
+                <span className="text-[10px] font-mono text-zinc-500">
+                  {(detailAgent.mcp_bindings || []).filter((x: any) => x.enabled).length} 个服务
+                </span>
+              </div>
+              <div className="space-y-2.5">
+                {(detailAgent.mcp_bindings || []).filter((x: any) => x.enabled).map((mb: any) => {
+                  const srv = mcpById[mb.mcp_server_id];
+                  const cached: any[] = srv?.cached_tools || [];
+                  const allowedSet = Array.isArray(mb.allowed_tools) ? new Set<string>(mb.allowed_tools) : null;
+                  const approvalSet = new Set<string>(mb.approval_required_tools || []);
+
+                  const effectiveTools: { name: string; description: string; hitl: boolean }[] =
+                    cached.length > 0
+                      ? cached
+                          .filter((ct) => ct.name && (allowedSet === null || allowedSet.has(ct.name)))
+                          .map((ct) => ({
+                            name: ct.name,
+                            description: ct.description || "",
+                            hitl: approvalSet.has(ct.name),
+                          }))
+                      : Array.isArray(mb.allowed_tools)
+                        ? mb.allowed_tools.map((tn: string) => ({
+                            name: tn,
+                            description: "",
+                            hitl: approvalSet.has(tn),
+                          }))
+                        : [];
+
+                  // Sort HITL-required tools first for immediate security visibility
+                  effectiveTools.sort((a, b) => Number(b.hitl) - Number(a.hitl) || a.name.localeCompare(b.name));
+                  const isExpanded = Boolean(expandedDetailMcps[mb.mcp_server_id]);
+                  const visibleTools = isExpanded ? effectiveTools : effectiveTools.slice(0, 8);
+                  const hiddenCount = effectiveTools.length - visibleTools.length;
+
+                  return (
+                    <div key={mb.mcp_server_id} className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white truncate">{srv?.name || mb.mcp_server_id}</span>
+                        <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                          {mb.allowed_tools === null
+                            ? `全量 ${effectiveTools.length} 项`
+                            : `白名单 ${effectiveTools.length}/${cached.length || effectiveTools.length}`}
+                        </span>
+                      </div>
+
+                      {visibleTools.length > 0 ? (
+                        <div className="space-y-1 pt-1 border-t border-zinc-800/80">
+                          {visibleTools.map((et) => (
+                            <div
+                              key={et.name}
+                              title={et.description || et.name}
+                              className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-zinc-900/70 border border-zinc-800/70 text-[11px]"
+                            >
+                              <span className="font-mono text-zinc-200 truncate">{et.name}</span>
+                              {et.hitl ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0 font-medium">
+                                  <Shield className="w-2.5 h-2.5" /> HITL 需审批
+                                </span>
+                              ) : (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-950 text-zinc-500 border border-zinc-800 shrink-0">
+                                  自动执行
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                          {effectiveTools.length > 8 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedDetailMcps((prev) => ({
+                                  ...prev,
+                                  [mb.mcp_server_id]: !prev[mb.mcp_server_id],
+                                }))
+                              }
+                              className="w-full text-center text-[11px] text-emerald-300 hover:underline pt-1"
+                            >
+                              {isExpanded ? "收起工具列表" : `展开其余 ${hiddenCount} 个工具（共 ${effectiveTools.length} 个）`}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-zinc-500 italic pt-1 border-t border-zinc-800/80">
+                          {cached.length === 0 ? "尚未同步工具（前往 MCP Hub 同步后展示）" : "白名单为空，当前未暴露任何工具"}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {(detailAgent.mcp_bindings || []).filter((x: any) => x.enabled).length === 0 && (
+                  <div className="text-xs text-zinc-500 py-4 text-center">未挂载 MCP Server</div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Header */}
+          <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold text-white tracking-tight flex items-center gap-2.5">
             <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500/25 to-violet-500/25 border border-indigo-500/30 flex items-center justify-center text-indigo-300">
@@ -677,7 +1086,16 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
                       <Bot className="w-5 h-5" />
                     </div>
                     <div className="min-w-0">
-                      <div className="font-semibold text-sm text-white truncate">{a.name}</div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openAgentDetail(a);
+                        }}
+                        className="font-semibold text-sm text-white hover:text-indigo-300 transition truncate block text-left"
+                      >
+                        {a.name}
+                      </button>
                       <div className="text-[11px] font-mono text-zinc-500 truncate">{a.slug}</div>
                     </div>
                   </div>
@@ -729,16 +1147,23 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
               {/* Card Actions */}
               <div className="pt-3 border-t border-zinc-800/80 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                 <button
+                  onClick={() => openAgentDetail(a)}
+                  className="flex items-center justify-center gap-1 text-xs bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 px-3 py-2 rounded-xl transition font-medium"
+                  title="查看 Agent 只读配置全景"
+                >
+                  <Eye className="w-3.5 h-3.5 text-emerald-400" /> 详情
+                </button>
+                <button
                   onClick={() => openOrchestrate(a)}
                   className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 py-2 rounded-xl transition font-medium"
                 >
-                  <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> 编排绑定
+                  <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> 编排
                 </button>
                 <button
                   onClick={() => openVersions(a)}
                   className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-indigo-500/15 hover:bg-indigo-600 text-indigo-200 hover:text-white border border-indigo-500/30 py-2 rounded-xl transition font-medium"
                 >
-                  <History className="w-3.5 h-3.5" /> 发布 / 回滚
+                  <History className="w-3.5 h-3.5" /> 发布
                 </button>
               </div>
             </div>
@@ -797,6 +1222,8 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
             </pre>
           )}
         </div>
+      )}
+        </>
       )}
 
       {/* Modal 1: Create Agent */}

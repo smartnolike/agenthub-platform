@@ -52,8 +52,22 @@ class ApiKeyCreate(BaseModel):
 class SecretCreate(BaseModel):
     scope: str = Field(default="tenant", pattern="^(global|tenant)$")
     name: str = Field(min_length=1, max_length=128)
+    category: str = Field(
+        default="general",
+        pattern="^(llm_api_key|mcp_auth|tool_auth|github_pat|general)$",
+    )
     description: str | None = None
     data: dict
+
+
+class SecretUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    category: str | None = Field(
+        default=None,
+        pattern="^(llm_api_key|mcp_auth|tool_auth|github_pat|general)$",
+    )
+    description: str | None = None
+    data: dict | None = None
 
 
 @router.post("/auth/login")
@@ -347,25 +361,59 @@ async def revoke_api_key(
 
 @router.get("/secrets")
 async def list_secrets(
+    category: str | None = None,
+    q: str | None = None,
     ctx: RequestContext = Depends(require_role("developer")),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(
-        select(Secret)
-        .where(or_(Secret.scope == "global", Secret.tenant_id == ctx.tenant_id))
-        .order_by(Secret.created_at.desc())
-    )
+    from sqlalchemy import func
+
+    from app.modules.mcp.models import McpServer
+    from app.modules.models.models import ModelProvider
+    from app.modules.skills.models import Skill
+    from app.modules.tools.models import CustomTool
+
+    stmt = select(Secret).where(or_(Secret.scope == "global", Secret.tenant_id == ctx.tenant_id))
+    if category:
+        stmt = stmt.where(Secret.category == category)
+    stmt = stmt.order_by(Secret.updated_at.desc())
+    rows = list((await db.execute(stmt)).scalars())
+    if q:
+        ql = q.lower()
+        rows = [s for s in rows if ql in s.name.lower() or ql in (s.description or "").lower()]
+
+    # Aggregate active resource references per secret_id
+    usage_counts: dict[uuid.UUID, int] = {}
+    for model_cls, col in (
+        (ModelProvider, ModelProvider.secret_id),
+        (McpServer, McpServer.secret_id),
+        (CustomTool, CustomTool.secret_id),
+        (Skill, Skill.github_secret_id),
+    ):
+        cnt_rows = (
+            await db.execute(
+                select(col, func.count())
+                .where(col.is_not(None), model_cls.enabled.is_(True))
+                .group_by(col)
+            )
+        ).all()
+        for sid, cnt in cnt_rows:
+            if sid:
+                usage_counts[sid] = usage_counts.get(sid, 0) + int(cnt)
+
     return {
         "items": [
             {
                 "id": str(s.id),
                 "scope": s.scope,
                 "name": s.name,
+                "category": s.category,
                 "description": s.description,
                 "key_version": s.key_version,
+                "usage_count": usage_counts.get(s.id, 0),
                 "updated_at": s.updated_at,
             }
-            for s in res.scalars()
+            for s in rows
         ]
     }
 
@@ -383,6 +431,7 @@ async def create_secret(
         scope=scope,
         tenant_id=tenant_id,
         name=body.name,
+        category=body.category,
         description=body.description,
         encrypted_dek=enc_dek,
         ciphertext=ciphertext,
@@ -391,7 +440,54 @@ async def create_secret(
     )
     db.add(secret)
     await db.commit()
-    return {"id": str(secret.id), "scope": secret.scope, "name": secret.name, "key_version": secret.key_version}
+    return {
+        "id": str(secret.id),
+        "scope": secret.scope,
+        "name": secret.name,
+        "category": secret.category,
+        "key_version": secret.key_version,
+    }
+
+
+@router.patch("/secrets/{secret_id}")
+async def update_secret(
+    secret_id: uuid.UUID,
+    body: SecretUpdate,
+    ctx: RequestContext = Depends(require_role("developer", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    secret = await db.get(Secret, secret_id)
+    if not secret:
+        raise AppError("RESOURCE_NOT_FOUND", "Secret not found", 404)
+    if secret.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can update global secrets", 403)
+    if secret.scope == "tenant" and secret.tenant_id != ctx.tenant_id and not ctx.is_platform_admin:
+        raise AppError("TENANT_FORBIDDEN", "Secret belongs to another tenant", 403)
+
+    if body.name is not None:
+        secret.name = body.name
+    if body.category is not None:
+        secret.category = body.category
+    if body.description is not None:
+        secret.description = body.description
+    if body.data is not None and len(body.data) > 0:
+        vault = EnvelopeVault()
+        enc_dek, ciphertext, nonce = vault.encrypt_dict(body.data)
+        secret.encrypted_dek = enc_dek
+        secret.ciphertext = ciphertext
+        secret.nonce = nonce
+        secret.key_version = int(secret.key_version or 1) + 1
+
+    await db.commit()
+    return {
+        "id": str(secret.id),
+        "scope": secret.scope,
+        "name": secret.name,
+        "category": secret.category,
+        "description": secret.description,
+        "key_version": secret.key_version,
+        "updated_at": secret.updated_at,
+    }
 
 
 @router.delete("/secrets/{secret_id}")

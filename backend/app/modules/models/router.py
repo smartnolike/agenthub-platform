@@ -25,18 +25,40 @@ class ProviderCreate(BaseModel):
     extra_config: dict = Field(default_factory=dict)
 
 
+class ProviderUpdate(BaseModel):
+    name: str | None = None
+    provider_type: str | None = None
+    base_url: str | None = None
+    secret_id: uuid.UUID | None = None
+    extra_headers: dict | None = None
+    extra_config: dict | None = None
+
+
 class ModelConfigCreate(BaseModel):
     scope: str = Field(default="tenant", pattern="^(global|tenant)$")
     provider_id: uuid.UUID
     alias: str
     model_id: str
     display_name: str
-    context_window: int = 128000
+    context_window: int = Field(default=128000, ge=1)
     capabilities: list[str] = Field(default_factory=lambda: ["tools"])
     default_params: dict = Field(default_factory=dict)
-    input_price_per_1m: Decimal = Decimal("0")
-    output_price_per_1m: Decimal = Decimal("0")
-    cache_read_price_per_1m: Decimal = Decimal("0")
+    input_price_per_1m: Decimal = Field(default=Decimal("0"), ge=0)
+    output_price_per_1m: Decimal = Field(default=Decimal("0"), ge=0)
+    cache_read_price_per_1m: Decimal = Field(default=Decimal("0"), ge=0)
+
+
+class ModelConfigUpdate(BaseModel):
+    provider_id: uuid.UUID | None = None
+    alias: str | None = None
+    model_id: str | None = None
+    display_name: str | None = None
+    context_window: int | None = Field(default=None, ge=1)
+    capabilities: list[str] | None = None
+    default_params: dict | None = None
+    input_price_per_1m: Decimal | None = Field(default=None, ge=0)
+    output_price_per_1m: Decimal | None = Field(default=None, ge=0)
+    cache_read_price_per_1m: Decimal | None = Field(default=None, ge=0)
 
 
 @router.get("/provider-types")
@@ -51,7 +73,10 @@ async def list_providers(
 ):
     res = await db.execute(
         select(ModelProvider)
-        .where(ModelProvider.enabled.is_(True), or_(ModelProvider.scope == "global", ModelProvider.tenant_id == ctx.tenant_id))
+        .where(
+            ModelProvider.enabled.is_(True),
+            or_(ModelProvider.scope == "global", ModelProvider.tenant_id == ctx.tenant_id),
+        )
         .order_by(ModelProvider.created_at.desc())
     )
     return {
@@ -62,7 +87,9 @@ async def list_providers(
                 "name": p.name,
                 "provider_type": p.provider_type,
                 "base_url": p.base_url,
-                "extra_config": p.extra_config,
+                "secret_id": str(p.secret_id) if p.secret_id else None,
+                "extra_headers": p.extra_headers or {},
+                "extra_config": p.extra_config or {},
                 "enabled": p.enabled,
             }
             for p in res.scalars()
@@ -90,7 +117,45 @@ async def create_provider(
     )
     db.add(provider)
     await db.commit()
-    return {"id": str(provider.id), "scope": provider.scope, "name": provider.name, "provider_type": provider.provider_type}
+    return {
+        "id": str(provider.id),
+        "scope": provider.scope,
+        "name": provider.name,
+        "provider_type": provider.provider_type,
+    }
+
+
+@router.patch("/providers/{provider_id}")
+async def update_provider(
+    provider_id: uuid.UUID,
+    body: ProviderUpdate,
+    ctx: RequestContext = Depends(require_role("tenant_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    provider = await db.get(ModelProvider, provider_id)
+    if not provider or not provider.enabled:
+        raise AppError("RESOURCE_NOT_FOUND", "Provider not found", 404)
+    if provider.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can update global provider", 403)
+    if provider.scope == "tenant" and provider.tenant_id != ctx.tenant_id and not ctx.is_platform_admin:
+        raise AppError("TENANT_FORBIDDEN", "Provider belongs to another tenant", 403)
+
+    updates = body.model_dump(exclude_unset=True)
+    if "provider_type" in updates and updates["provider_type"]:
+        provider_registry.get(updates["provider_type"])
+    for field, val in updates.items():
+        setattr(provider, field, val)
+    await db.commit()
+    return {
+        "id": str(provider.id),
+        "scope": provider.scope,
+        "name": provider.name,
+        "provider_type": provider.provider_type,
+        "base_url": provider.base_url,
+        "secret_id": str(provider.secret_id) if provider.secret_id else None,
+        "extra_headers": provider.extra_headers or {},
+        "extra_config": provider.extra_config or {},
+    }
 
 
 @router.post("/providers/{provider_id}/test")
@@ -100,7 +165,7 @@ async def test_provider(
     db: AsyncSession = Depends(get_db),
 ):
     provider = await db.get(ModelProvider, provider_id)
-    if not provider or (provider.scope == "tenant" and provider.tenant_id != ctx.tenant_id):
+    if not provider or not provider.enabled or (provider.scope == "tenant" and provider.tenant_id != ctx.tenant_id):
         raise AppError("RESOURCE_NOT_FOUND", "Provider not found", 404)
     secret = await decrypt_secret(db, provider.secret_id, ctx.tenant_id) if provider.secret_id else {}
     adapter = provider_registry.get(provider.provider_type)
@@ -114,7 +179,7 @@ async def test_provider(
 @router.delete("/providers/{provider_id}")
 async def delete_provider(
     provider_id: uuid.UUID,
-    ctx: RequestContext = Depends(require_role("tenant_admin")),
+    ctx: RequestContext = Depends(require_role("tenant_admin", require_tenant=False)),
     db: AsyncSession = Depends(get_db),
 ):
     provider = await db.get(ModelProvider, provider_id)
@@ -137,8 +202,12 @@ async def create_model_config(
 ):
     scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
     provider = await db.get(ModelProvider, body.provider_id)
-    if not provider:
+    if not provider or not provider.enabled:
         raise AppError("RESOURCE_NOT_FOUND", "ModelProvider not found", 404)
+    if scope == "global" and provider.scope != "global":
+        raise AppError("VALIDATION_ERROR", "Global model config must reference a global provider", 422)
+    if provider.scope == "tenant" and provider.tenant_id != tenant_id and not ctx.is_platform_admin:
+        raise AppError("TENANT_FORBIDDEN", "Provider belongs to another tenant", 403)
 
     cfg = ModelConfig(
         scope=scope,
@@ -159,10 +228,54 @@ async def create_model_config(
     return {"id": str(cfg.id), "alias": cfg.alias, "model_id": cfg.model_id, "scope": cfg.scope}
 
 
+@router.patch("/configs/{config_id}")
+async def update_model_config(
+    config_id: uuid.UUID,
+    body: ModelConfigUpdate,
+    ctx: RequestContext = Depends(require_role("tenant_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await db.get(ModelConfig, config_id)
+    if not cfg or not cfg.enabled:
+        raise AppError("RESOURCE_NOT_FOUND", "ModelConfig not found", 404)
+    if cfg.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can update global model config", 403)
+    if cfg.scope == "tenant" and cfg.tenant_id != ctx.tenant_id and not ctx.is_platform_admin:
+        raise AppError("TENANT_FORBIDDEN", "ModelConfig belongs to another tenant", 403)
+
+    updates = body.model_dump(exclude_unset=True)
+    if "provider_id" in updates and updates["provider_id"]:
+        provider = await db.get(ModelProvider, updates["provider_id"])
+        if not provider or not provider.enabled:
+            raise AppError("RESOURCE_NOT_FOUND", "ModelProvider not found", 404)
+        if cfg.scope == "global" and provider.scope != "global":
+            raise AppError("VALIDATION_ERROR", "Global model config must reference a global provider", 422)
+        if provider.scope == "tenant" and provider.tenant_id != cfg.tenant_id and not ctx.is_platform_admin:
+            raise AppError("TENANT_FORBIDDEN", "Provider belongs to another tenant", 403)
+
+    for field, val in updates.items():
+        setattr(cfg, field, val)
+    await db.commit()
+    return {
+        "id": str(cfg.id),
+        "scope": cfg.scope,
+        "provider_id": str(cfg.provider_id),
+        "alias": cfg.alias,
+        "model_id": cfg.model_id,
+        "display_name": cfg.display_name,
+        "context_window": cfg.context_window,
+        "capabilities": cfg.capabilities,
+        "default_params": cfg.default_params or {},
+        "input_price_per_1m": float(cfg.input_price_per_1m),
+        "output_price_per_1m": float(cfg.output_price_per_1m),
+        "cache_read_price_per_1m": float(cfg.cache_read_price_per_1m),
+    }
+
+
 @router.delete("/configs/{config_id}")
 async def delete_model_config(
     config_id: uuid.UUID,
-    ctx: RequestContext = Depends(require_role("tenant_admin")),
+    ctx: RequestContext = Depends(require_role("tenant_admin", require_tenant=False)),
     db: AsyncSession = Depends(get_db),
 ):
     cfg = await db.get(ModelConfig, config_id)
@@ -184,10 +297,14 @@ async def list_resolved_models(
 ):
     """Return effective models for current tenant (tenant alias overrides global alias)."""
     res = await db.execute(
-        select(ModelConfig).where(
+        select(ModelConfig)
+        .join(ModelProvider, ModelProvider.id == ModelConfig.provider_id)
+        .where(
             ModelConfig.enabled.is_(True),
+            ModelProvider.enabled.is_(True),
             or_(ModelConfig.scope == "global", ModelConfig.tenant_id == ctx.tenant_id),
         )
+        .order_by(ModelConfig.updated_at.desc())
     )
     by_alias: dict[str, ModelConfig] = {}
     for cfg in res.scalars():
@@ -200,13 +317,16 @@ async def list_resolved_models(
             {
                 "id": str(c.id),
                 "scope": c.scope,
+                "provider_id": str(c.provider_id),
                 "alias": c.alias,
                 "model_id": c.model_id,
                 "display_name": c.display_name,
                 "context_window": c.context_window,
                 "capabilities": c.capabilities,
+                "default_params": c.default_params or {},
                 "input_price_per_1m": float(c.input_price_per_1m),
                 "output_price_per_1m": float(c.output_price_per_1m),
+                "cache_read_price_per_1m": float(c.cache_read_price_per_1m),
             }
             for c in by_alias.values()
         ]

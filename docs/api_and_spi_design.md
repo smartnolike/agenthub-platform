@@ -51,7 +51,7 @@
 | `GET/POST` | `/tenants` | 租户列表 / 创建租户 | `platform_admin` |
 | `GET/POST/DELETE` | `/tenants/{id}/members` (`DELETE /tenants/{id}/members/{uid}`) | 租户成员列表、添加/分配 RBAC 角色与移除 | `tenant_admin` |
 | `GET/POST/DELETE` | `/api-keys` | 租户 API Key 列表 / 创建（仅创建时返回一次明文）/ 吊销 | `developer`+ |
-| `GET/POST/PATCH/DELETE` | `/secrets` | 加密凭据保险箱管理（查询永远脱敏，仅返回名称与 `key_version`） | `developer`+ |
+| `GET/POST/PATCH/DELETE` | `/secrets` (`?category=...&q=...`) | 凭据保险箱管理（支持按用途分类、引用计数与原地密钥轮换 `key_version` 递增，查询永远脱敏） | `developer`+ |
 
 ### 2.2 配额与计费（`billing`）
 | Method | Endpoint | 说明 | 权限要求 |
@@ -75,7 +75,10 @@
 | `GET` | `/skills?q=...&kind=inline\|progressive&scope=...` | Skill 市场检索（自动合并全局与当前租户可见 Skill） | `member`+ |
 | `POST` | `/skills` | 创建纯指令型（`inline`）Skill 并生成 `v1` | `developer`+ |
 | `POST` | `/skills/upload` | 上传 `.zip`/`.tar.gz` 解析渐进式（`progressive`）Skill 并生成 `v1` | `developer`+ |
-| `POST` | `/skills/import-github` | 从 GitHub 仓库/分支/子目录解析导入 Skill（支持私有库 PAT） | `developer`+ |
+| `GET` | `/skills/{id}` | Skill 详情页数据（含 GitHub 源路径与已绑定 Agents 列表） | `member`+ |
+| `POST` | `/skills/import-github` | 从 GitHub 仓库/分支/子目录解析导入单个 Skill（支持私有库 PAT） | `developer`+ |
+| `POST` | `/skills/github/discover` | 扫描 GitHub 仓库指定分支及根目录（如 `master/skills`）下所有含 `SKILL.md` 的子目录并标注 `new`/`update`/`up_to_date` 状态 | `developer`+ |
+| `POST` | `/skills/github/batch-sync` | 一次拉取树批量创建或更新勾选的 GitHub Skills（Commit 未变自动幂等跳过） | `developer`+ |
 | `POST` | `/skills/{id}/versions` | 基于纯指令编辑、新压缩包上传发布新版本 | `developer`+ |
 | `POST` | `/skills/{id}/sync-github` | 检查 GitHub 最新 Commit，如有变更自动拉取并生成新版本 | `developer`+ |
 | `GET` | `/skills/{id}/versions` | 查看 Skill 历史版本列表（含 `version_number`、`commit_sha`、`changelog`） | `member`+ |
@@ -89,7 +92,7 @@
 | `GET/POST/PATCH/DELETE` | `/tools` | 自定义/内置工具管理（`builtin` / `http_api` / `python_plugin` / `sandbox_script`） | `developer`+ |
 | `POST` | `/tools/import-openapi` | 导入 OpenAPI/Swagger JSON，批量解析生成 `http_api` 工具 | `developer`+ |
 | `POST` | `/tools/{id}/test` | 传入模拟参数沙箱/代理试运行单个工具，返回结果与耗时 | `developer`+ |
-| `GET/POST/PATCH/DELETE` | `/mcp-servers` | MCP Server 注册管理（一期支持 `streamable_http` / `sse`） | `developer`+ |
+| `GET/POST/PATCH/DELETE` | `/mcp-servers` (`?q=...&transport=...&sync_status=...`，`GET /mcp-servers/{id}` 含工具目录与 `bound_agents`) | MCP Hub 注册、编辑、搜索过滤与详情预览（支持 `streamable_http` / `sse`） | `developer`+ |
 | `POST` | `/mcp-servers/{id}/sync` | 主动连接远端 MCP Server 拉取 `tools/list` 并刷新 `cached_tools` | `developer`+ |
 
 > **MCP 协议与容错约定**：

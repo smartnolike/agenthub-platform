@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import re
@@ -11,6 +12,12 @@ import yaml
 from app.core.exceptions import AppError
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", re.DOTALL)
+_SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
+
+
+def slugify_skill(raw: str) -> str:
+    s = _SLUG_CLEAN_RE.sub("-", raw.strip().lower()).strip("-_")
+    return (s or "github-skill")[:128]
 
 
 def parse_skill_markdown(content: str) -> tuple[dict[str, Any], str]:
@@ -92,14 +99,43 @@ def extract_uploaded_archive(filename: str, raw_bytes: bytes) -> dict[str, bytes
     return files
 
 
-def parse_github_url(repo_url: str, branch: str | None = None, subpath: str | None = None) -> tuple[str, str, str, str]:
-    """Parse GitHub URL into (owner, repo, branch, subpath)."""
+def parse_github_url(repo_url: str, branch: str | None = None, subpath: str | None = None) -> tuple[str, str, str | None, str]:
+    """Parse GitHub URL into (owner, repo, branch_or_none, subpath)."""
     url = repo_url.strip().rstrip("/")
     m = re.match(r"^https?://github\.com/([^/]+)/([^/]+?)(?:\.git)?(?:/tree/([^/]+)(?:/(.*))?)?$", url)
     if not m:
         raise AppError("SKILL_PARSE_ERROR", f"Invalid GitHub URL: {repo_url}", 422)
     owner, repo, url_branch, url_subpath = m.group(1), m.group(2), m.group(3), m.group(4)
-    return owner, repo, branch or url_branch or "main", (subpath or url_subpath or "").strip("/")
+    return owner, repo, (branch or url_branch or None), (subpath if subpath is not None else (url_subpath or "")).strip("/")
+
+
+async def _resolve_github_ref_and_tree(
+    client: httpx.AsyncClient,
+    owner: str,
+    repo: str,
+    branch: str | None,
+) -> tuple[str, str, list[dict[str, Any]]]:
+    """Resolve branch (auto-detecting default_branch if omitted), commit SHA, and recursive tree."""
+    ref = branch
+    if not ref:
+        repo_resp = await client.get(f"https://api.github.com/repos/{owner}/{repo}")
+        if repo_resp.status_code < 400:
+            ref = str(repo_resp.json().get("default_branch") or "main")
+        else:
+            ref = "main"
+
+    ref_resp = await client.get(f"https://api.github.com/repos/{owner}/{repo}/commits/{ref}")
+    if ref_resp.status_code >= 400:
+        raise AppError("SKILL_PARSE_ERROR", f"GitHub commit lookup failed for branch '{ref}' ({ref_resp.status_code})", 422)
+    commit_sha = str(ref_resp.json()["sha"])
+
+    tree_resp = await client.get(
+        f"https://api.github.com/repos/{owner}/{repo}/git/trees/{commit_sha}",
+        params={"recursive": "1"},
+    )
+    if tree_resp.status_code >= 400:
+        raise AppError("SKILL_PARSE_ERROR", f"GitHub tree fetch failed ({tree_resp.status_code})", 422)
+    return ref, commit_sha, list(tree_resp.json().get("tree") or [])
 
 
 async def fetch_skill_from_github(
@@ -109,28 +145,18 @@ async def fetch_skill_from_github(
     github_token: str | None = None,
 ) -> tuple[dict[str, bytes], str]:
     """Fetch skill directory files via GitHub Trees API and return (files_dict, commit_sha)."""
-    owner, repo, ref, target_subpath = parse_github_url(repo_url, branch, subpath)
+    owner, repo, parsed_branch, target_subpath = parse_github_url(repo_url, branch, subpath)
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "AgentHub-Platform"}
     if github_token:
         headers["Authorization"] = f"Bearer {github_token}"
 
     async with httpx.AsyncClient(timeout=20.0, headers=headers) as client:
-        ref_resp = await client.get(f"https://api.github.com/repos/{owner}/{repo}/commits/{ref}")
-        if ref_resp.status_code >= 400:
-            raise AppError("SKILL_PARSE_ERROR", f"GitHub commit lookup failed ({ref_resp.status_code})", 422)
-        commit_sha = ref_resp.json()["sha"]
-
-        tree_resp = await client.get(
-            f"https://api.github.com/repos/{owner}/{repo}/git/trees/{commit_sha}",
-            params={"recursive": "1"},
-        )
-        if tree_resp.status_code >= 400:
-            raise AppError("SKILL_PARSE_ERROR", f"GitHub tree fetch failed ({tree_resp.status_code})", 422)
+        _, commit_sha, tree_items = await _resolve_github_ref_and_tree(client, owner, repo, parsed_branch)
 
         prefix = f"{target_subpath}/" if target_subpath else ""
         blobs = [
             item
-            for item in tree_resp.json().get("tree", [])
+            for item in tree_items
             if item.get("type") == "blob" and (not prefix or item["path"].startswith(prefix))
         ]
         if not blobs:
@@ -147,3 +173,135 @@ async def fetch_skill_from_github(
                 files[sanitize_rel_path(rel_path)] = file_resp.content
 
         return files, commit_sha
+
+
+async def discover_skills_in_github_repo(
+    repo_url: str,
+    branch: str | None = None,
+    root_subpath: str | None = "skills",
+    github_token: str | None = None,
+) -> dict[str, Any]:
+    """Scan a GitHub repository directory (e.g. master/skills) and discover all subdirectories containing SKILL.md."""
+    owner, repo, parsed_branch, parsed_subpath = parse_github_url(repo_url, branch, root_subpath)
+    target_root = parsed_subpath.strip("/")
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "AgentHub-Platform"}
+    if github_token:
+        headers["Authorization"] = f"Bearer {github_token}"
+
+    async with httpx.AsyncClient(timeout=25.0, headers=headers) as client:
+        ref, commit_sha, tree_items = await _resolve_github_ref_and_tree(client, owner, repo, parsed_branch)
+        prefix = f"{target_root}/" if target_root else ""
+
+        blobs = [
+            item
+            for item in tree_items
+            if item.get("type") == "blob" and (not prefix or item["path"].startswith(prefix))
+        ]
+        if not blobs:
+            raise AppError("SKILL_PARSE_ERROR", f"No files found under '{target_root or '/'}' on branch '{ref}'", 422)
+
+        # Find every directory containing a SKILL.md (case-insensitive)
+        skill_md_entries: list[tuple[str, str]] = []  # (dir_path, md_full_path)
+        for item in blobs:
+            full_path = str(item["path"])
+            parts = full_path.split("/")
+            if parts[-1].lower() == "skill.md":
+                dir_path = "/".join(parts[:-1])
+                skill_md_entries.append((dir_path, full_path))
+
+        if not skill_md_entries:
+            raise AppError(
+                "SKILL_PARSE_ERROR",
+                f"No SKILL.md files found under '{target_root or '/'}' on branch '{ref}'",
+                422,
+            )
+
+        # Fetch SKILL.md metadata concurrently with bounded concurrency
+        sem = asyncio.Semaphore(8)
+
+        async def _inspect_one(dir_path: str, md_full_path: str) -> dict[str, Any]:
+            dir_prefix = f"{dir_path}/" if dir_path else ""
+            dir_blobs = [b for b in blobs if (b["path"].startswith(dir_prefix) if dir_prefix else True)]
+            file_count = len(dir_blobs)
+            has_scripts = any(
+                b["path"].removeprefix(dir_prefix).startswith("scripts/")
+                or b["path"].endswith((".py", ".sh", ".js"))
+                for b in dir_blobs
+            )
+            leaf = dir_path.split("/")[-1] if dir_path else repo
+            meta: dict[str, Any] = {}
+            async with sem:
+                raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{commit_sha}/{md_full_path}"
+                resp = await client.get(raw_url)
+                if resp.status_code < 400:
+                    try:
+                        meta, _ = parse_skill_markdown(resp.content.decode("utf-8", errors="replace"))
+                    except AppError:
+                        meta = {}
+            slug = slugify_skill(str(meta.get("name") or leaf))
+            return {
+                "subpath": dir_path,
+                "slug": slug,
+                "name": str(meta.get("name") or leaf),
+                "description": str(meta.get("description") or f"Imported from {owner}/{repo}/{dir_path}"),
+                "file_count": file_count,
+                "has_scripts": has_scripts,
+                "kind": "progressive" if (file_count > 1 or has_scripts) else "inline",
+            }
+
+        discovered = await asyncio.gather(*(_inspect_one(d, m) for d, m in sorted(skill_md_entries)))
+        return {
+            "repo_url": f"https://github.com/{owner}/{repo}",
+            "owner": owner,
+            "repo": repo,
+            "branch": ref,
+            "root_subpath": target_root,
+            "commit_sha": commit_sha,
+            "items": list(discovered),
+        }
+
+
+async def fetch_multiple_skills_from_github(
+    repo_url: str,
+    subpaths: list[str],
+    branch: str | None = None,
+    github_token: str | None = None,
+) -> tuple[str, str, dict[str, dict[str, bytes]]]:
+    """Fetch multiple skill directories from a single GitHub repo tree in one tree call."""
+    owner, repo, parsed_branch, _ = parse_github_url(repo_url, branch, "")
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "AgentHub-Platform"}
+    if github_token:
+        headers["Authorization"] = f"Bearer {github_token}"
+
+    async with httpx.AsyncClient(timeout=30.0, headers=headers) as client:
+        ref, commit_sha, tree_items = await _resolve_github_ref_and_tree(client, owner, repo, parsed_branch)
+        all_blobs = [item for item in tree_items if item.get("type") == "blob"]
+
+        sem = asyncio.Semaphore(10)
+        results: dict[str, dict[str, bytes]] = {}
+
+        async def _download_blob(full_path: str) -> tuple[str, bytes | None]:
+            async with sem:
+                raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{commit_sha}/{full_path}"
+                resp = await client.get(raw_url)
+                if resp.status_code < 400:
+                    return full_path, resp.content
+                return full_path, None
+
+        for sp in subpaths:
+            clean_sp = sp.strip("/")
+            prefix = f"{clean_sp}/" if clean_sp else ""
+            blobs = [b for b in all_blobs if (b["path"].startswith(prefix) if prefix else True)]
+            if not blobs or len(blobs) > 100:
+                results[clean_sp] = {}
+                continue
+            downloaded = await asyncio.gather(*(_download_blob(b["path"]) for b in blobs))
+            files: dict[str, bytes] = {}
+            for full_path, content in downloaded:
+                if content is None:
+                    continue
+                rel_path = full_path.removeprefix(prefix) if prefix else full_path
+                files[sanitize_rel_path(rel_path)] = content
+            results[clean_sp] = files
+
+        return ref, commit_sha, results

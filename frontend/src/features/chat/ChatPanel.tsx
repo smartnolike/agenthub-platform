@@ -537,13 +537,14 @@ function ApprovalRequestCard({
 
 interface ChatPanelProps {
   tenantId: string;
+  initialAgentId?: string | null;
   onInspectTrace: (traceId: string) => void;
 }
 
-export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
+export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPanelProps) {
   const [agents, setAgents] = useState<any[]>([]);
   const [models, setModels] = useState<any[]>([]);
-  const [selectedAgentId, setSelectedAgentId] = useState("");
+  const [selectedAgentId, setSelectedAgentId] = useState(initialAgentId || "");
   const [modelOverride, setModelOverride] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState<"off" | "low" | "medium" | "high">("medium");
   const [threads, setThreads] = useState<any[]>([]);
@@ -571,7 +572,9 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
       setAgents(aItems);
       setThreads(tRes.items || []);
       setModels(mRes.items || []);
-      if (aItems.length > 0 && !selectedAgentId) {
+      if (initialAgentId && aItems.some((a: any) => a.id === initialAgentId)) {
+        setSelectedAgentId(initialAgentId);
+      } else if (aItems.length > 0 && !selectedAgentId) {
         setSelectedAgentId(aItems[0].id);
       }
     } catch (e: any) {

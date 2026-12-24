@@ -6,8 +6,10 @@ import {
   Cpu,
   CreditCard,
   LayoutDashboard,
+  Lock,
   LogOut,
   MessageSquare,
+  Server,
   Shield,
   Sparkles,
   Wrench,
@@ -17,14 +19,16 @@ import { BillingPanel } from "./features/billing/BillingPanel";
 import { ChatPanel } from "./features/chat/ChatPanel";
 import { DashboardPanel } from "./features/dashboard/DashboardPanel";
 import { IamPanel } from "./features/iam/IamPanel";
+import { McpPanel } from "./features/mcp/McpPanel";
 import { ModelsPanel } from "./features/models/ModelsPanel";
 import { SkillsPanel } from "./features/skills/SkillsPanel";
-import { ToolsMcpPanel } from "./features/tools/ToolsMcpPanel";
+import { ToolsPanel } from "./features/tools/ToolsPanel";
 import { TracesPanel } from "./features/traces/TracesPanel";
+import { VaultPanel } from "./features/vault/VaultPanel";
 import { apiFetch, clearAuth, getAuth, setAuth } from "./lib/api";
 import { ThemeSwitcher } from "./lib/theme";
 
-type Tab = "dashboard" | "chat" | "agents" | "skills" | "tools" | "models" | "traces" | "billing" | "iam";
+type Tab = "dashboard" | "chat" | "agents" | "skills" | "mcp" | "tools" | "models" | "traces" | "billing" | "vault" | "iam";
 
 export default function App() {
   const [token, setToken] = useState(getAuth().token);
@@ -32,6 +36,7 @@ export default function App() {
   const [me, setMe] = useState<any>(null);
   const [tab, setTab] = useState<Tab>("dashboard");
   const [inspectTraceId, setInspectTraceId] = useState<string | null>(null);
+  const [chatAgentId, setChatAgentId] = useState<string | null>(null);
 
   const [email, setEmail] = useState("admin@agenthub.local");
   const [password, setPassword] = useState("Admin123!ChangeMe");
@@ -152,7 +157,8 @@ export default function App() {
       items: [
         { id: "agents", label: "Agent Hub", icon: <Bot className="w-4 h-4" /> },
         { id: "skills", label: "Skill 市场", icon: <Sparkles className="w-4 h-4" /> },
-        { id: "tools", label: "Tools & MCP", icon: <Wrench className="w-4 h-4" /> },
+        { id: "mcp", label: "MCP Hub", icon: <Server className="w-4 h-4" /> },
+        { id: "tools", label: "自定义 Tools", icon: <Wrench className="w-4 h-4" /> },
         { id: "models", label: "模型网关", icon: <Cpu className="w-4 h-4" /> },
       ],
     },
@@ -161,6 +167,7 @@ export default function App() {
       items: [
         { id: "traces", label: "Trace 链式观测", icon: <Activity className="w-4 h-4" /> },
         { id: "billing", label: "配额与计费", icon: <CreditCard className="w-4 h-4" /> },
+        { id: "vault", label: "凭据保险箱", icon: <Lock className="w-4 h-4" /> },
         { id: "iam", label: "IAM 与多租户", icon: <Shield className="w-4 h-4" /> },
       ],
     },
@@ -191,6 +198,8 @@ export default function App() {
             onChange={(e) => {
               setTenantId(e.target.value);
               setAuth(token, e.target.value);
+              setInspectTraceId(null);
+              setChatAgentId(null);
             }}
           >
             {(me?.tenants || []).map((t: any) => (
@@ -264,6 +273,7 @@ export default function App() {
           <>
             {tab === "dashboard" && (
               <DashboardPanel
+                key={`dash-${tenantId}`}
                 tenantId={tenantId}
                 onInspectTrace={(traceId) => {
                   setInspectTraceId(traceId);
@@ -274,20 +284,39 @@ export default function App() {
             )}
             {tab === "chat" && (
               <ChatPanel
+                key={`chat-${tenantId}`}
                 tenantId={tenantId}
+                initialAgentId={chatAgentId}
                 onInspectTrace={(traceId) => {
                   setInspectTraceId(traceId);
                   setTab("traces");
                 }}
               />
             )}
-            {tab === "agents" && <AgentsPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
-            {tab === "skills" && <SkillsPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
-            {tab === "tools" && <ToolsMcpPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
-            {tab === "models" && <ModelsPanel tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
-            {tab === "traces" && <TracesPanel tenantId={tenantId} initialTraceId={inspectTraceId} />}
+            {tab === "agents" && (
+              <AgentsPanel
+                key={`agents-${tenantId}`}
+                tenantId={tenantId}
+                isPlatformAdmin={Boolean(me?.is_platform_admin)}
+                onChatWithAgent={(agentId) => {
+                  setChatAgentId(agentId);
+                  setTab("chat");
+                }}
+                onOpenTraces={() => {
+                  setInspectTraceId(null);
+                  setTab("traces");
+                }}
+              />
+            )}
+            {tab === "skills" && <SkillsPanel key={`skills-${tenantId}`} tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
+            {tab === "mcp" && <McpPanel key={`mcp-${tenantId}`} tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
+            {tab === "tools" && <ToolsPanel key={`tools-${tenantId}`} tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
+            {tab === "models" && <ModelsPanel key={`models-${tenantId}`} tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
+            {tab === "traces" && <TracesPanel key={`traces-${tenantId}`} tenantId={tenantId} initialTraceId={inspectTraceId} />}
+            {tab === "vault" && <VaultPanel key={`vault-${tenantId}`} tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
             {tab === "iam" && (
               <IamPanel
+                key={`iam-${tenantId}`}
                 tenantId={tenantId}
                 isPlatformAdmin={Boolean(me?.is_platform_admin)}
                 onTenantsChanged={loadMe}
@@ -296,6 +325,7 @@ export default function App() {
 
             {tab === "billing" && (
               <BillingPanel
+                key={`billing-${tenantId}`}
                 tenantId={tenantId}
                 onInspectTrace={(traceId) => {
                   setInspectTraceId(traceId);

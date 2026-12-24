@@ -105,6 +105,7 @@ class Secret(Base):
     scope: Mapped[str] = mapped_column(String(16), nullable=False, default="tenant")
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="general")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     encrypted_dek: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)

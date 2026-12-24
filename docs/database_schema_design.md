@@ -102,6 +102,7 @@ CREATE TABLE secrets (
     scope         VARCHAR(16) NOT NULL CHECK (scope IN ('global', 'tenant')),
     tenant_id     UUID REFERENCES tenants(id) ON DELETE CASCADE,
     name          VARCHAR(128) NOT NULL,
+    category      VARCHAR(32) NOT NULL DEFAULT 'general' CHECK (category IN ('llm_api_key', 'mcp_auth', 'tool_auth', 'github_pat', 'general')),
     description   TEXT,
     encrypted_dek BYTEA NOT NULL,                  -- 用 Master Key 加密的数据密钥
     ciphertext    BYTEA NOT NULL,                  -- 用 DEK 加密的真实凭据 JSON
