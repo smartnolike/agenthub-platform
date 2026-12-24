@@ -457,7 +457,8 @@ CREATE TABLE thread_messages (
     thread_id   UUID NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     role        VARCHAR(16) NOT NULL CHECK (role IN ('user', 'assistant')),
     content     TEXT NOT NULL DEFAULT '',
-    steps       JSONB NOT NULL DEFAULT '[]'::jsonb, -- 记录 tool / skill / subagent 折叠过程事件
+    steps       JSONB NOT NULL DEFAULT '[]'::jsonb, -- 记录 tool / skill / subagent / approval 折叠过程事件
+    artifacts   JSONB NOT NULL DEFAULT '[]'::jsonb, -- 记录本轮回复通过 publish_artifact 归档的产物元数据
     trace_id    UUID,                               -- 关联本次回复对应的 Trace ID
     usage       JSONB NOT NULL DEFAULT '{}'::jsonb, -- {input_tokens, output_tokens}
     latency_ms  INT,
@@ -496,6 +497,7 @@ CREATE TABLE agent_runs (
     status           VARCHAR(24) NOT NULL CHECK (status IN ('queued', 'running', 'waiting_approval', 'completed', 'failed', 'cancelled')),
     input_preview    TEXT,
     error_message    TEXT,
+    metadata         JSONB NOT NULL DEFAULT '{}'::jsonb, -- 存储运行覆盖参数、assistant_message_id、pending_interrupt 与 approval_history
     started_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at     TIMESTAMPTZ
 );

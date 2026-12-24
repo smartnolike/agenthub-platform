@@ -62,6 +62,66 @@ def _extract_content(content: Any) -> Any:
     return _to_jsonable(content)
 
 
+def _extract_delta_text(content: Any) -> str:
+    """Extract streamable text delta from string or Anthropic/Gemini multi-block chunks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "".join(parts)
+    return ""
+
+
+def _extract_pending_interrupt(state: Any) -> dict[str, Any] | None:
+    """Extract normalized HITL interrupt payload from a LangGraph StateSnapshot."""
+    interrupts = list(getattr(state, "interrupts", None) or [])
+    if not interrupts:
+        for task in getattr(state, "tasks", None) or []:
+            task_intrs = getattr(task, "interrupts", None) or []
+            if task_intrs:
+                interrupts.extend(task_intrs)
+    if not interrupts:
+        return None
+
+    intr = interrupts[0]
+    intr_id = str(getattr(intr, "id", "") or "")
+    val = getattr(intr, "value", None)
+
+    if isinstance(val, dict) and "action_requests" in val:
+        return {
+            "interrupt_id": intr_id,
+            "action_requests": _to_jsonable(val.get("action_requests") or []),
+            "review_configs": _to_jsonable(val.get("review_configs") or []),
+        }
+    if isinstance(val, dict) and val.get("type") == "tool_approval":
+        return {
+            "interrupt_id": intr_id,
+            "action_requests": [
+                {
+                    "name": val.get("name", "tool"),
+                    "args": _to_jsonable(val.get("args") or {}),
+                    "description": str(val.get("description") or ""),
+                }
+            ],
+            "review_configs": [
+                {
+                    "action_name": val.get("name", "tool"),
+                    "allowed_decisions": ["approve", "edit", "reject"],
+                }
+            ],
+        }
+    return {
+        "interrupt_id": intr_id,
+        "action_requests": [{"name": "approval_required", "args": _to_jsonable(val), "description": str(val)}],
+        "review_configs": [{"action_name": "approval_required", "allowed_decisions": ["approve", "reject"]}],
+    }
+
+
 def _serialize_message(msg: Any) -> dict[str, Any]:
     if isinstance(msg, dict):
         role = _LC_ROLE_MAP.get(str(msg.get("role") or msg.get("type") or "message"), str(msg.get("role") or msg.get("type") or "message"))
@@ -152,7 +212,7 @@ def _resolve_json_schema_type(meta: dict[str, Any]) -> Any:
         if resolved:
             from typing import Union
 
-            return Union[tuple(resolved)]  # type: ignore[valid-type]
+            return Union[tuple(resolved)]  # type: ignore[valid-type]  # noqa: UP007
         return Any
     return _JSON_TYPE_MAP.get(str(meta.get("type", "string")), Any)
 
@@ -449,15 +509,62 @@ class DeepAgentsHarness:
             )
             return
 
+        loop_input: dict[str, Any] = {"user_message": user_message}
+        if attachments:
+            loop_input["attachments"] = attachments
+        if system_prompt:
+            loop_input["system_prompt"] = system_prompt[:4000]
+
+        async for ev in self._execute_graph_stream(
+            ctx=ctx,
+            graph_input={"messages": [("user", user_message)]},
+            system_prompt=system_prompt,
+            loop_input=loop_input,
+            loop_name="DeepAgents Loop",
+            fallback_user_message=user_message,
+        ):
+            yield ev
+
+    def _build_interrupt_on(self, ctx: RunContext) -> dict[str, dict[str, Any]] | None:
+        interrupt_on: dict[str, dict[str, Any]] = {}
+        for rt in ctx.resolved_tools:
+            if getattr(rt.spec, "require_approval", False):
+                interrupt_on[rt.spec.name] = {
+                    "allowed_decisions": ["approve", "edit", "reject"],
+                }
+        return interrupt_on or None
+
+    @staticmethod
+    def _build_graph_config(ctx: RunContext) -> dict[str, Any]:
+        return {
+            "configurable": {
+                "thread_id": f"{ctx.tenant_id}:{ctx.agent_id}:{ctx.thread_id}",
+            }
+        }
+
+    async def _execute_graph_stream(
+        self,
+        *,
+        ctx: RunContext,
+        graph_input: Any,
+        system_prompt: str,
+        loop_input: dict[str, Any],
+        loop_name: str,
+        fallback_user_message: str = "",
+    ) -> AsyncIterator[AgentEvent]:
         from deepagents import create_deep_agent
 
+        t0 = time.monotonic()
         chat_model = ctx.model_binding["chat_model"]
         model_id = ctx.model_binding.get("model_id", "unknown")
         tools = self._build_langchain_tools(ctx)
+        interrupt_on = self._build_interrupt_on(ctx)
+
         agent_graph = create_deep_agent(
             model=chat_model,
             tools=tools,
             system_prompt=system_prompt,
+            interrupt_on=interrupt_on,
             checkpointer=get_checkpointer(),
         )
 
@@ -474,15 +581,10 @@ class DeepAgentsHarness:
                 "tool_type": ttype,
                 "source_id": getattr(rt.spec, "source_id", None),
                 "span_type": "mcp_call" if ttype == "mcp" else "tool_call",
+                "require_approval": bool(getattr(rt.spec, "require_approval", False)),
             }
 
-        config = {
-            "configurable": {
-                "thread_id": f"{ctx.tenant_id}:{ctx.thread_id}",
-                "checkpoint_ns": ctx.agent_id,
-            }
-        }
-        input_payload = {"messages": [("user", user_message)]}
+        config = self._build_graph_config(ctx)
 
         root_span_id = str(new_uuid())
         root_started_at = utcnow().isoformat()
@@ -492,7 +594,7 @@ class DeepAgentsHarness:
         tool_call_count = 0
         final_chunks: list[str] = []
 
-        async for ev in agent_graph.astream_events(input_payload, config=config, version="v2"):
+        async for ev in agent_graph.astream_events(graph_input, config=config, version="v2"):
             kind = ev.get("event")
             lc_run_id = str(ev.get("run_id") or "")
 
@@ -511,8 +613,8 @@ class DeepAgentsHarness:
 
             elif kind == "on_chat_model_stream":
                 chunk = ev["data"].get("chunk")
-                content = getattr(chunk, "content", None)
-                if isinstance(content, str) and content:
+                delta_text = _extract_delta_text(getattr(chunk, "content", None))
+                if delta_text:
                     run_info = llm_runs.get(lc_run_id)
                     if run_info is None:
                         llm_call_count += 1
@@ -523,18 +625,18 @@ class DeepAgentsHarness:
                             "started_at": utcnow().isoformat(),
                             "first_token_at": None,
                             "chunk_count": 0,
-                            "input": {"messages": [{"role": "user", "content": user_message}]},
+                            "input": {"messages": [{"role": "user", "content": fallback_user_message}]},
                         }
                         llm_runs[lc_run_id] = run_info
                     if run_info["first_token_at"] is None:
                         run_info["first_token_at"] = time.monotonic()
                     run_info["chunk_count"] += 1
-                    final_chunks.append(content)
+                    final_chunks.append(delta_text)
                     yield AgentEvent(
                         event_type="llm.delta",
                         span_id=run_info["span_id"],
                         parent_span_id=root_span_id,
-                        payload={"delta": content},
+                        payload={"delta": delta_text},
                     )
 
             elif kind == "on_chat_model_end":
@@ -546,13 +648,23 @@ class DeepAgentsHarness:
                     "first_token_at": None,
                     "chunk_count": 0,
                     "input": _serialize_llm_input(ev.get("data", {}).get("input"))
-                    or {"messages": [{"role": "user", "content": user_message}]},
+                    or {"messages": [{"role": "user", "content": fallback_user_message}]},
                 }
                 output = ev["data"].get("output")
                 usage_meta = getattr(output, "usage_metadata", None) or {}
                 resp_meta = getattr(output, "response_metadata", None) or {}
                 out_content = _extract_content(getattr(output, "content", ""))
                 out_tool_calls = getattr(output, "tool_calls", None) or []
+
+                # Non-streaming model fallback: emit full text as a delta if no stream chunks arrived
+                if run_info["chunk_count"] == 0 and isinstance(out_content, str) and out_content:
+                    final_chunks.append(out_content)
+                    yield AgentEvent(
+                        event_type="llm.delta",
+                        span_id=run_info["span_id"],
+                        parent_span_id=root_span_id,
+                        payload={"delta": out_content},
+                    )
 
                 out_payload: dict[str, Any] = {}
                 if out_content:
@@ -690,14 +802,50 @@ class DeepAgentsHarness:
                         payload=ctx.published_artifacts[-1],
                     )
 
+            elif kind == "on_tool_error":
+                tool_name = str(ev.get("name") or "tool")
+                run_info = tool_runs.pop(lc_run_id, None) or {
+                    "span_id": str(new_uuid()),
+                    "tool_name": tool_name,
+                    "t_start": time.monotonic(),
+                    "started_at": utcnow().isoformat(),
+                    "input": _to_jsonable(ev.get("data", {}).get("input")) or {},
+                }
+                tool_latency_ms = max(1, int((time.monotonic() - run_info["t_start"]) * 1000))
+                err = ev.get("data", {}).get("error")
+                tmeta = tool_meta_map.get(tool_name, {"tool_type": "custom", "span_type": "tool_call"})
+                yield AgentEvent(
+                    event_type="tool.completed",
+                    span_id=run_info["span_id"],
+                    parent_span_id=root_span_id,
+                    payload={
+                        "name": tool_name,
+                        "tool_name": tool_name,
+                        "span_type": tmeta["span_type"],
+                        "status": "error",
+                        "error_detail": str(err),
+                        "input": run_info["input"],
+                        "output": {"error": str(err)},
+                        "latency_ms": tool_latency_ms,
+                        "started_at": run_info["started_at"],
+                        "attributes": {
+                            "tool.name": tool_name,
+                            "tool.type": tmeta["tool_type"],
+                            "tool.status": "error",
+                        },
+                    },
+                )
+
+        # Inspect checkpointer state for HITL interrupts (LangGraph interrupt())
+        pending_interrupt: dict[str, Any] | None = None
+        try:
+            state = await agent_graph.aget_state(config)
+            pending_interrupt = _extract_pending_interrupt(state)
+        except Exception:
+            pending_interrupt = None
+
         # Emit root agent_loop span summarizing the full orchestration cycle
         loop_latency_ms = max(1, int((time.monotonic() - t0) * 1000))
-        loop_input: dict[str, Any] = {"user_message": user_message}
-        if attachments:
-            loop_input["attachments"] = attachments
-        if system_prompt:
-            loop_input["system_prompt"] = system_prompt[:4000]
-
         loop_output: dict[str, Any] = {
             "content": "".join(final_chunks)[:8000],
             "llm_calls": llm_call_count,
@@ -705,13 +853,16 @@ class DeepAgentsHarness:
         }
         if ctx.published_artifacts:
             loop_output["artifacts"] = ctx.published_artifacts
+        if pending_interrupt:
+            loop_output["pending_interrupt"] = pending_interrupt
 
         yield AgentEvent(
             event_type="agent.loop",
             span_id=root_span_id,
             payload={
-                "name": "DeepAgents Loop",
+                "name": loop_name,
                 "model_name": model_id,
+                "status": "waiting_approval" if pending_interrupt else "ok",
                 "input": loop_input,
                 "output": loop_output,
                 "latency_ms": loop_latency_ms,
@@ -724,10 +875,25 @@ class DeepAgentsHarness:
                     "skills.inline": [s["slug"] for s in ctx.inline_skills],
                     "skills.progressive": [s["slug"] for s in ctx.progressive_skills],
                     "tools.bound": [t.spec.name for t in ctx.resolved_tools],
+                    "tools.approval_required": sorted(interrupt_on.keys()) if interrupt_on else [],
                     "sandbox.enabled": ctx.sandbox_manager is not None,
+                    "hitl.interrupted": bool(pending_interrupt),
                 },
             },
         )
+
+        if pending_interrupt:
+            yield AgentEvent(
+                event_type="run.interrupted",
+                span_id=str(new_uuid()),
+                parent_span_id=root_span_id,
+                payload={
+                    "run_id": ctx.run_id,
+                    "trace_id": ctx.trace_id,
+                    "thread_id": ctx.thread_id,
+                    **pending_interrupt,
+                },
+            )
 
     async def resume_run(
         self,
@@ -736,31 +902,20 @@ class DeepAgentsHarness:
     ) -> AsyncIterator[AgentEvent]:
         if not ctx.model_binding or not ctx.model_binding.get("chat_model"):
             yield AgentEvent(
-                event_type="run.completed",
-                payload={"message": "Dry-run resume completed", "resume_payload": resume_payload},
+                event_type="llm.delta",
+                span_id=str(new_uuid()),
+                payload={"delta": f"[Dry-Run Resumed] 已收到审批决策：{resume_payload}"},
             )
             return
 
-        from deepagents import create_deep_agent
         from langgraph.types import Command
 
         system_prompt = _assemble_system_prompt(ctx)
-        agent_graph = create_deep_agent(
-            model=ctx.model_binding["chat_model"],
-            tools=self._build_langchain_tools(ctx),
+        async for ev in self._execute_graph_stream(
+            ctx=ctx,
+            graph_input=Command(resume=resume_payload),
             system_prompt=system_prompt,
-            checkpointer=get_checkpointer(),
-        )
-        config = {
-            "configurable": {
-                "thread_id": f"{ctx.tenant_id}:{ctx.thread_id}",
-                "checkpoint_ns": ctx.agent_id,
-            }
-        }
-        llm_span_id = str(new_uuid())
-        async for ev in agent_graph.astream_events(Command(resume=resume_payload), config=config, version="v2"):
-            if ev.get("event") == "on_chat_model_stream":
-                chunk = ev["data"].get("chunk")
-                content = getattr(chunk, "content", None)
-                if isinstance(content, str) and content:
-                    yield AgentEvent(event_type="llm.delta", span_id=llm_span_id, payload={"delta": content})
+            loop_input={"resume_payload": _to_jsonable(resume_payload)},
+            loop_name="DeepAgents Loop (Resumed)",
+        ):
+            yield ev

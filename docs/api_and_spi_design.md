@@ -58,7 +58,7 @@
 | :--- | :--- | :--- | :--- |
 | `GET/PUT` | `/billing/quota` | 查看 / 修改租户月度预算、软告警比例、RPM、并发与沙箱上限 | `tenant_admin` / `platform_admin` |
 | `GET` | `/billing/summary?month=2026-12` | 当前租户月度消耗概览（已用费用、预算占比、Token 汇总、请求数） | `member`+ |
-| `GET` | `/billing/breakdown?from=...&to=...&group_by=agent\|model\|user` | 按 Agent / 模型 / 成员维度的成本分账聚合 | `tenant_admin` |
+| `GET` | `/billing/breakdown?from=...&to=...&group_by=agent\|model\|user` | 按 Agent / 模型 / 成员维度的成本分账聚合（`group_by=agent` 同时返回 `key` 与可读的 `label` Agent 名称） | `tenant_admin` |
 | `GET` | `/billing/ledger` | 不可变账单流水明细分页查询（支持 CSV 导出） | `tenant_admin` |
 
 ### 2.3 模型网关（`models`）
@@ -92,6 +92,11 @@
 | `GET/POST/PATCH/DELETE` | `/mcp-servers` | MCP Server 注册管理（一期支持 `streamable_http` / `sse`） | `developer`+ |
 | `POST` | `/mcp-servers/{id}/sync` | 主动连接远端 MCP Server 拉取 `tools/list` 并刷新 `cached_tools` | `developer`+ |
 
+> **MCP 协议与容错约定**：
+> * 兼容新版 `mcp` SDK 的 `httpx2.Timeout` 以及 `Tool.input_schema` / `CallToolResult.is_error` 蛇形字段；
+> * JSON Schema 转 Pydantic 参数模型支持 `anyOf` / `oneOf` 联合类型；
+> * 远端 MCP 返回业务级 `is_error=True` 或工具执行异常时，统一以 `[MCP Tool Error]` / `[Tool Execution Error]` 文本回传给 LLM 自行修正重试，不中断整轮 Agent Loop，底层 `anyio.ExceptionGroup` 自动展开真实异常信息。
+
 ### 2.6 Agent Hub 与版本发布（`agents`）
 | Method | Endpoint | 说明 | 权限要求 |
 | :--- | :--- | :--- | :--- |
@@ -108,12 +113,12 @@
 | Method | Endpoint | 说明 |
 | :--- | :--- | :--- |
 | `GET/POST/DELETE` | `/threads` (`DELETE /threads/{id}` 软归档) | 会话线程列表 / 创建 / 归档 |
-| `GET` | `/threads/{id}/messages` | 获取持久化多轮对话历史（含折叠步骤、`artifacts`、`trace_id` 与用量） |
+| `GET` | `/threads/{id}/messages` | 获取持久化多轮对话历史（含折叠步骤、`artifacts`、`trace_id`、用量与挂起中的 `pending_approval`） |
 | `GET` | `/threads/{id}/artifacts` | 获取该会话中由沙箱 `publish_artifact` 归档的全部产物文档 |
 | `GET` | `/artifacts/{id}/download` | 带租户鉴权的产物文件下载 / 图片内联预览 |
 | `POST` | `/agents/{id}/runs/stream` | **核心 SSE 流式执行接口**（详见 2.7.1） |
 | `POST` | `/runs/{run_id}/cancel` | 中止正在运行的 Agent Loop |
-| `POST` | `/runs/{run_id}/resume` | `[HITL 预留]` 提交人工审批结果并恢复挂起的 Run（同样返回 SSE 流） |
+| `POST` | `/runs/{run_id}/resume` | **HITL 人工审批恢复接口**：Body `{ "decisions": [{"type": "approve" | "edit" | "reject", ...}] }`，校验审批策略后以 `Command(resume=...)` 续跑并返回 SSE 流（支持链式多次审批） |
 
 #### 2.7.1 SSE 流式执行请求与标准事件协议
 **请求体示例**：
@@ -152,15 +157,23 @@ data: {"seq":5,"span_id":"...","tool_name":"sandbox_exec","status":"ok","latency
 event: subagent.spawned
 data: {"seq":6,"span_id":"...","parent_span_id":"...","subagent_name":"deep-reviewer","task":"复核索引建议"}
 
+event: run.interrupted
+data: {"seq":7,"run_id":"...","trace_id":"...","thread_id":"...","interrupt_id":"...","action_requests":[{"name":"delete_order","args":{"order_id":"ORD-100"}}],"review_configs":[{"action_name":"delete_order","allowed_decisions":["approve","edit","reject"]}]}
+
+event: run.resumed
+data: {"seq":1,"run_id":"...","trace_id":"...","thread_id":"...","decisions":[{"type":"approve"}],"ts":"..."}
+
 event: run.completed
 data: {"seq":28,"run_id":"...","trace_id":"...","usage":{"input_tokens":4210,"output_tokens":890,"total_cost_usd":0.0215},"latency_ms":6840}
 ```
+
+> **对话区工具状态展示约定**：前端对话工作台按 `span_id` 合并 `tool.started` / `tool.completed` 事件，仅展示轻量级的工具/Skill 名称、执行态（加载中 / 成功 / 失败）与耗时，不在聊天气泡中渲染原始 JSON 入参或返回值；完整 Payload 透视统一由消息下方的「链式 Trace」入口承接。
 
 ### 2.8 类 Langfuse Trace 可观测与监控大盘（`observability`）
 | Method | Endpoint | 说明 |
 | :--- | :--- | :--- |
 | `GET` | `/dashboard/overview?days=7\|14\|30` | 租户监控大盘全量实时聚合（KPI、每日调用/异常趋势、Top Agents、模型分布、活跃沙箱数、最近 Trace） |
-| `GET` | `/traces?agent_id=...&agent_version_id=...&status=...&from=...&to=...` | 多维筛选 Trace 列表 |
+| `GET` | `/traces?agent_id=...&agent_version_id=...&status=...&from=...&to=...` | 多维筛选 Trace 列表（`trace_end` 自动汇总子 Span 的 `cost_usd` 至 `traces.total_cost_usd`） |
 | `GET` | `/traces/{trace_id}` | 获取 Trace 概览 + 完整 `spans` 树（用于前端 Loop 瀑布流渲染） |
 | `GET` | `/traces/{trace_id}/spans/{span_id}/payload` | 按需读取卸载到对象存储的超大 Prompt / Tool Output（>64KB） |
 | `GET` | `/traces/compare?agent_id=...&v1=...&v2=...` | 对比同一 Agent 两个发布版本的成功率、P50/P95 延迟与平均单次费用 |

@@ -34,3 +34,10 @@ cd frontend
 npm install
 npm run dev
 ```
+前端默认监听 `http://localhost:5173/` 与 `http://127.0.0.1:5173/`（已在 `vite.config.ts` 开启 `host: true`）。
+
+### 4. 本地测试资源（可选）
+- **本地 Docker 沙箱基础镜像**：建议提前拉取 `docker pull python:3.12-slim`，避免首次启用沙箱时等待拉镜。
+- **示例 Skill 包**（可直接在「Skill 市场 → 上传 Skill 包」上传测试）：
+  - `examples/skills/sql-audit-demo.zip`：渐进式 Skill（含 `SKILL.md` + `references/` + `scripts/`）
+  - `examples/skills/meeting-minutes-pro.zip`：纯文档渐进式 Skill（无脚本，含 `SKILL.md` + `references/`）

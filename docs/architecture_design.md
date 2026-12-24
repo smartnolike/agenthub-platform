@@ -157,9 +157,9 @@ flowchart TD
   * 基于官方 `mcp` Python SDK（`streamable_http_client` / `sse_client` + `ClientSession` 完整 `initialize` 握手与会话管理），天然规避本地子进程隔离风险；架构上预留 `stdio_sandbox` 传输类型枚举。
   * **`MCPServer`**：包含 `scope (global/tenant)`、`transport`、`endpoint_url`、认证模式（`none` / `bearer` / `api_key_header` / `oauth2_client_credentials`）、超时与重试策略。
   * **工具发现与精细授权**：注册或刷新时主动拉取 `tools/list` Schema 并缓存；Agent 编排 UI 支持展开 MCP 下每个 Tool 单独勾选白名单（`allowed_tools`）与高危审批标记（`approval_required_tools`），同时运行期将所有 Tool 的 JSON Schema 动态转换为 Pydantic `args_schema` 精确透传给 LLM。
-* **按 Agent 细粒度授权**：
-  * Agent 可自由组合挂载任意来源的 Tool（Built-in + 自定义 HTTP/代码 Tool + MCP Tool），支持 **Tool 级白名单** 以及高危工具 **`require_approval=true`** 标记（对接二期 HITL 审批）。
-  * 运行时在单次 Agent Run 生命周期内按需建立/复用 MCP Client Session，注入当前租户加密凭据与 Trace Header，结束后可靠释放。
+* **按 Agent 细粒度授权（HITL 审批拦截已落地）**：
+  * Agent 可自由组合挂载任意来源的 Tool（Built-in + 自定义 HTTP/代码 Tool + MCP Tool），支持 **Tool 级白名单** 以及高危工具 **`require_approval=true`**（自定义 Tool 默认开关 + Agent 编排级 `require_approval_override` 覆盖 + MCP 逐工具 `approval_required_tools`）。
+  * 运行时由 `DeepAgentsHarness` 自动聚合所有需审批工具构造 `interrupt_on` 传给 `create_deep_agent`（底层接入 `HumanInTheLoopMiddleware` 与 LangGraph `interrupt()`），工具执行前自动挂起并通过 `POST /api/v1/runs/{run_id}/resume`（`approve` / `edit` / `reject`）断点续跑，同时记录 `human_approval` Trace Span。
 
 ### 3.5 Agent 归属与作用域设计（Agent Hub）
 
@@ -203,7 +203,7 @@ class AgentHarness(Protocol):
   * `subagent.spawned` / `subagent.completed`（适配 `deepagents` 子 Agent 委派）
 * **首个实现 `DeepAgentsHarness`**：
   * 底层调用 LangChain `deepagents`（`create_deep_agent`），通过全局 `AsyncConnectionPool` 挂载 **`AsyncPostgresSaver` Checkpointer**（独立隔离在 PostgreSQL `langgraph_cp` Schema，避免与 Alembic 业务迁移冲突；本地单测自动降级 `MemorySaver`）。
-  * 使用复合键 `thread_id = "{tenant_id}:{thread_id}"` + `checkpoint_ns = agent_id` 保证多租户多轮对话记忆与状态强隔离；`resume_run` 基于 `langgraph.types.Command(resume=...)` 支持 HITL 断点续跑。
+  * 使用复合键 `thread_id = "{tenant_id}:{agent_id}:{thread_id}"` 保证多租户、多 Agent、多会话的状态强隔离，并确保 `aget_state()` 与 `Command(resume=...)` 断点续跑稳定工作；挂起时在 `agent_runs.metadata` 持久化 `pending_interrupt` 与运行参数，刷新页面也能还原审批卡片。
   * 支持对话级动态覆盖 `model_override` 与 `reasoning_effort`（`off | low | medium | high`，跨 OpenAI / Anthropic / Gemini / Vertex AI 自动映射推理预算，并开启 `stream_usage=True` 精确核算流式 Token 与费用）；渐进式 Skill 加载时自动将 `scripts/` 同步到已启用的沙箱 `/skills/<slug>/` 目录；所有事件通过 `astream_events` 映射为标准 `AgentEvent`。
 
 #### B. `SandboxProvider` 可插拔沙箱抽象

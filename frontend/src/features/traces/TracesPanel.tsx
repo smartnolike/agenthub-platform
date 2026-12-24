@@ -14,6 +14,7 @@ import {
   Layers,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
   Wrench,
   XCircle,
@@ -84,6 +85,12 @@ const SPAN_STYLE: Record<string, { bar: string; badge: string; icon: React.React
     badge: "bg-pink-500/15 text-pink-300 border-pink-500/30",
     icon: <GitBranch className="w-3.5 h-3.5 text-pink-400" />,
     label: "SUBAGENT",
+  },
+  human_approval: {
+    bar: "bg-amber-400/90",
+    badge: "bg-amber-500/20 text-amber-300 border-amber-500/40",
+    icon: <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />,
+    label: "APPROVAL",
   },
 };
 

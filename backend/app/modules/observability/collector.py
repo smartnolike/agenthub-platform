@@ -26,15 +26,21 @@ class AsyncTraceCollector:
 
     def start(self) -> None:
         if self._task is None or self._task.done():
+            self._queue = asyncio.Queue(maxsize=10000)
             self._task = asyncio.create_task(self._worker_loop())
 
     async def stop(self) -> None:
         if self._task and not self._task.done():
+            try:
+                await asyncio.wait_for(self._queue.join(), timeout=5.0)
+            except TimeoutError:
+                logger.warning("Trace collector shutdown timed out with %d pending items", self._queue.qsize())
             self._task.cancel()
             try:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        self._task = None
 
     def emit(self, item: dict[str, Any]) -> None:
         """Fire-and-forget enqueue; never blocks the agent streaming loop."""

@@ -3,9 +3,11 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Activity,
+  AlertCircle,
   Bot,
   Brain,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -13,14 +15,19 @@ import {
   Download,
   FileText,
   Image as ImageIcon,
+  Loader2,
   MessageSquare,
+  Pencil,
   Plus,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
   User,
   Wrench,
+  X,
 } from "lucide-react";
 import { apiFetch, getAuth } from "../../lib/api";
 
@@ -109,6 +116,33 @@ interface ArtifactItem {
   download_url: string;
 }
 
+interface ApprovalActionRequest {
+  name: string;
+  args: Record<string, any>;
+  description?: string;
+}
+
+interface ApprovalReviewConfig {
+  action_name: string;
+  allowed_decisions: string[];
+}
+
+interface PendingApproval {
+  run_id: string;
+  trace_id?: string | null;
+  thread_id?: string;
+  assistant_message_id?: string | null;
+  interrupt_id: string;
+  action_requests: ApprovalActionRequest[];
+  review_configs: ApprovalReviewConfig[];
+}
+
+interface ApprovalDecision {
+  type: "approve" | "edit" | "reject";
+  edited_action?: { name: string; args: Record<string, any> };
+  message?: string;
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -119,6 +153,97 @@ interface ChatMessage {
   usage?: { input_tokens?: number; output_tokens?: number };
   latency_ms?: number | null;
   streaming?: boolean;
+}
+
+interface StepSummary {
+  key: string;
+  kind: "skill" | "tool" | "subagent" | "approval";
+  name: string;
+  status: "running" | "done" | "error";
+  latencyMs?: number | null;
+}
+
+function isStepError(output: any): boolean {
+  if (!output) return false;
+  const text =
+    typeof output === "string"
+      ? output
+      : typeof output?.content === "string"
+        ? output.content
+        : "";
+  return (
+    text.includes("[MCP Tool Error]") ||
+    text.includes("[Tool Execution Error") ||
+    text.includes("validation error for")
+  );
+}
+
+function summarizeSteps(steps: any[], isStreaming?: boolean): StepSummary[] {
+  const result: StepSummary[] = [];
+  const bySpanId = new Map<string, StepSummary>();
+
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
+    if (st.type === "approval.resolved") {
+      const decisions = Array.isArray(st.decisions) ? st.decisions : [];
+      const actions = Array.isArray(st.action_requests) ? st.action_requests : [];
+      const label = actions.map((a: any) => a.name).join(", ") || "工具审批";
+      const allRejected = decisions.length > 0 && decisions.every((d: any) => d.type === "reject");
+      const anyEdited = decisions.some((d: any) => d.type === "edit");
+      const tag = allRejected ? "已拒绝" : anyEdited ? "已修改并批准" : "已批准";
+      result.push({
+        key: `approval-${i}`,
+        kind: "approval",
+        name: `${tag}: ${label}`,
+        status: allRejected ? "error" : "done",
+      });
+      continue;
+    }
+    const name = st.tool_name || st.skill_slug || st.subagent_name || st.name || st.type;
+    const kind: StepSummary["kind"] =
+      st.type === "skill.loaded" || name === "load_skill" || name === "read_skill_file"
+        ? "skill"
+        : st.type === "subagent.spawned"
+          ? "subagent"
+          : "tool";
+
+    if (st.type === "tool.started") {
+      const entry: StepSummary = {
+        key: st.span_id || `step-${i}-${name}`,
+        kind,
+        name,
+        status: isStreaming ? "running" : "done",
+      };
+      result.push(entry);
+      if (st.span_id) bySpanId.set(st.span_id, entry);
+    } else if (st.type === "tool.completed") {
+      const existing =
+        (st.span_id ? bySpanId.get(st.span_id) : undefined) ||
+        result.find((r) => r.name === name && r.status === "running");
+      const nextStatus: StepSummary["status"] = isStepError(st.output) ? "error" : "done";
+      if (existing) {
+        existing.status = nextStatus;
+        existing.latencyMs = st.latency_ms ?? existing.latencyMs;
+      } else {
+        result.push({
+          key: st.span_id || `step-${i}-${name}`,
+          kind,
+          name,
+          status: nextStatus,
+          latencyMs: st.latency_ms ?? null,
+        });
+      }
+    } else {
+      result.push({
+        key: st.span_id || `step-${i}-${name}`,
+        kind,
+        name,
+        status: "done",
+        latencyMs: st.latency_ms ?? null,
+      });
+    }
+  }
+  return result;
 }
 
 function formatBytes(bytes: number): string {
@@ -217,6 +342,199 @@ function ArtifactCard({ item }: { item: ArtifactItem }) {
   );
 }
 
+function ApprovalRequestCard({
+  approval,
+  submitting,
+  onSubmit,
+}: {
+  approval: PendingApproval;
+  submitting: boolean;
+  onSubmit: (decisions: ApprovalDecision[]) => void;
+}) {
+  const actions = approval.action_requests || [];
+  const [modes, setModes] = useState<("approve" | "edit" | "reject")[]>(() => actions.map(() => "approve"));
+  const [editedArgsText, setEditedArgsText] = useState<string[]>(() =>
+    actions.map((a) => JSON.stringify(a.args || {}, null, 2)),
+  );
+  const [rejectReasons, setRejectReasons] = useState<string[]>(() => actions.map(() => ""));
+  const [localError, setLocalError] = useState("");
+
+  useEffect(() => {
+    setModes(actions.map(() => "approve"));
+    setEditedArgsText(actions.map((a) => JSON.stringify(a.args || {}, null, 2)));
+    setRejectReasons(actions.map(() => ""));
+    setLocalError("");
+  }, [approval.interrupt_id, approval.run_id, actions.length]);
+
+  function buildAndSubmit(overrideMode?: "approve" | "reject") {
+    setLocalError("");
+    const decisions: ApprovalDecision[] = [];
+    for (let i = 0; i < actions.length; i++) {
+      const mode = overrideMode || modes[i] || "approve";
+      if (mode === "approve") {
+        decisions.push({ type: "approve" });
+      } else if (mode === "reject") {
+        decisions.push({
+          type: "reject",
+          ...(rejectReasons[i]?.trim() ? { message: rejectReasons[i].trim() } : {}),
+        });
+      } else {
+        let parsed: Record<string, any>;
+        try {
+          parsed = JSON.parse(editedArgsText[i] || "{}");
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            throw new Error("参数必须是 JSON 对象");
+          }
+        } catch (err: any) {
+          setLocalError(`工具「${actions[i].name}」修改后的参数不是合法 JSON：${err.message}`);
+          return;
+        }
+        decisions.push({
+          type: "edit",
+          edited_action: { name: actions[i].name, args: parsed },
+        });
+      }
+    }
+    onSubmit(decisions);
+  }
+
+  return (
+    <div className="bg-amber-500/10 border border-amber-500/40 rounded-2xl p-4 space-y-3 shadow-lg">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-amber-300 text-xs font-semibold">
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          <span>工具执行需要人工审批后继续</span>
+          <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/30 font-mono">
+            {actions.length} 项待审批
+          </span>
+        </div>
+        <span className="text-[10px] font-mono text-zinc-400">LangGraph HITL Interrupt</span>
+      </div>
+
+      {localError && (
+        <div className="text-xs text-rose-300 bg-rose-950/60 border border-rose-800 rounded-lg px-3 py-2">
+          {localError}
+        </div>
+      )}
+
+      <div className="space-y-2.5">
+        {actions.map((act, idx) => {
+          const allowed = approval.review_configs?.[idx]?.allowed_decisions || ["approve", "edit", "reject"];
+          const mode = modes[idx] || "approve";
+          return (
+            <div key={`${act.name}-${idx}`} className="bg-zinc-950/85 border border-zinc-800 rounded-xl p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Wrench className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="text-xs font-mono font-semibold text-zinc-100 truncate">{act.name}</span>
+                </div>
+                <div className="inline-flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-lg p-0.5 text-[11px]">
+                  {allowed.includes("approve") && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => setModes((prev) => prev.map((m, i) => (i === idx ? "approve" : m)))}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition ${
+                        mode === "approve"
+                          ? "bg-emerald-600/25 text-emerald-300 border border-emerald-500/40 font-medium"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      <Check className="w-3 h-3" /> 批准
+                    </button>
+                  )}
+                  {allowed.includes("edit") && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => setModes((prev) => prev.map((m, i) => (i === idx ? "edit" : m)))}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition ${
+                        mode === "edit"
+                          ? "bg-indigo-600/25 text-indigo-300 border border-indigo-500/40 font-medium"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      <Pencil className="w-3 h-3" /> 修改参数
+                    </button>
+                  )}
+                  {allowed.includes("reject") && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => setModes((prev) => prev.map((m, i) => (i === idx ? "reject" : m)))}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition ${
+                        mode === "reject"
+                          ? "bg-rose-600/25 text-rose-300 border border-rose-500/40 font-medium"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      <X className="w-3 h-3" /> 拒绝
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {mode === "edit" ? (
+                <div className="space-y-1">
+                  <div className="text-[10px] text-indigo-300">编辑工具入参（JSON 对象）：</div>
+                  <textarea
+                    rows={4}
+                    className="w-full bg-zinc-900 border border-indigo-500/40 rounded-lg p-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-indigo-400"
+                    value={editedArgsText[idx] || "{}"}
+                    onChange={(e) =>
+                      setEditedArgsText((prev) => prev.map((txt, i) => (i === idx ? e.target.value : txt)))
+                    }
+                  />
+                </div>
+              ) : (
+                <pre className="bg-zinc-900/90 border border-zinc-800/80 rounded-lg p-2.5 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-40">
+                  {JSON.stringify(act.args || {}, null, 2)}
+                </pre>
+              )}
+
+              {mode === "reject" && (
+                <input
+                  type="text"
+                  className="w-full bg-zinc-900 border border-rose-500/40 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-rose-400"
+                  placeholder="可选：填写拒绝理由（将反馈给模型，避免重复尝试）"
+                  value={rejectReasons[idx] || ""}
+                  onChange={(e) =>
+                    setRejectReasons((prev) => prev.map((r, i) => (i === idx ? e.target.value : r)))
+                  }
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={() => buildAndSubmit("reject")}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-zinc-900 hover:bg-rose-950/70 text-rose-300 border border-rose-500/40 transition disabled:opacity-50"
+        >
+          <X className="w-3.5 h-3.5" /> 全部拒绝
+        </button>
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={() => buildAndSubmit()}
+          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-zinc-950 transition shadow-sm disabled:opacity-50"
+        >
+          {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+          {modes.every((m) => m === "approve")
+            ? "批准并继续执行"
+            : modes.every((m) => m === "reject")
+              ? "确认拒绝"
+              : "提交审批决策"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 interface ChatPanelProps {
   tenantId: string;
   onInspectTrace: (traceId: string) => void;
@@ -235,6 +553,7 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
 
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
   const [error, setError] = useState("");
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -261,11 +580,14 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
   }
 
   async function openThread(threadId: string) {
+    handleStop();
     setActiveThreadId(threadId);
+    setPendingApproval(null);
     setError("");
     try {
       const res = await apiFetch(`/threads/${threadId}/messages`);
       setMessages(res.items || []);
+      setPendingApproval(res.pending_approval || null);
       if (res.agent_id) setSelectedAgentId(res.agent_id);
     } catch (e: any) {
       setError(e.message);
@@ -279,6 +601,7 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
       if (activeThreadId === threadId) {
         setActiveThreadId(null);
         setMessages([]);
+        setPendingApproval(null);
       }
       await loadSidebar();
     } catch (err: any) {
@@ -287,8 +610,10 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
   }
 
   useEffect(() => {
+    handleStop();
     setActiveThreadId(null);
     setMessages([]);
+    setPendingApproval(null);
     setSelectedAgentId("");
     setModelOverride("");
     loadSidebar();
@@ -296,11 +621,13 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [messages, pendingApproval]);
 
   function startNewChat() {
+    handleStop();
     setActiveThreadId(null);
     setMessages([]);
+    setPendingApproval(null);
     setError("");
   }
 
@@ -311,9 +638,120 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
     }
   }
 
+  async function consumeRunSse(resp: Response, asstMsgId: string, initialThreadId: string | null) {
+    let newThreadId = initialThreadId;
+    const reader = resp.body?.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop() || "";
+
+      for (const block of blocks) {
+        const lines = block.split("\n");
+        let evType = "";
+        let dataStr = "";
+        for (const line of lines) {
+          if (line.startsWith("event:")) evType = line.slice(6).trim();
+          if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+        }
+        if (!dataStr) continue;
+        let payload: any;
+        try {
+          payload = JSON.parse(dataStr);
+        } catch {
+          continue;
+        }
+
+        if (evType === "run.started" || evType === "run.resumed") {
+          if (payload.thread_id && !newThreadId) {
+            newThreadId = payload.thread_id;
+            setActiveThreadId(payload.thread_id);
+          }
+          setMessages((prev) =>
+            prev.map((m) => (m.id === asstMsgId ? { ...m, trace_id: payload.trace_id || m.trace_id } : m)),
+          );
+        } else if (evType === "llm.delta") {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === asstMsgId ? { ...m, content: m.content + (payload.delta || "") } : m,
+            ),
+          );
+        } else if (evType === "artifact.created") {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === asstMsgId ? { ...m, artifacts: [...(m.artifacts || []), payload] } : m,
+            ),
+          );
+        } else if (["tool.started", "tool.completed", "skill.loaded", "subagent.spawned"].includes(evType)) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === asstMsgId
+                ? { ...m, steps: [...(m.steps || []), { type: evType, ...payload }] }
+                : m,
+            ),
+          );
+        } else if (evType === "run.interrupted") {
+          setPendingApproval({
+            run_id: payload.run_id,
+            trace_id: payload.trace_id,
+            thread_id: payload.thread_id || newThreadId || undefined,
+            assistant_message_id: asstMsgId,
+            interrupt_id: payload.interrupt_id || "",
+            action_requests: payload.action_requests || [],
+            review_configs: payload.review_configs || [],
+          });
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === asstMsgId
+                ? {
+                    ...m,
+                    trace_id: payload.trace_id || m.trace_id,
+                    usage: payload.usage || m.usage,
+                    latency_ms: payload.latency_ms ?? m.latency_ms,
+                    streaming: false,
+                  }
+                : m,
+            ),
+          );
+        } else if (evType === "run.failed") {
+          setPendingApproval(null);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === asstMsgId
+                ? { ...m, content: m.content + `\n\n[Error] ${payload.error}`, streaming: false }
+                : m,
+            ),
+          );
+        } else if (evType === "run.completed") {
+          setPendingApproval(null);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === asstMsgId
+                ? {
+                    ...m,
+                    trace_id: payload.trace_id || m.trace_id,
+                    usage: payload.usage,
+                    latency_ms: payload.latency_ms,
+                    streaming: false,
+                  }
+                : m,
+            ),
+          );
+        }
+      }
+    }
+    setMessages((prev) => prev.map((m) => (m.id === asstMsgId ? { ...m, streaming: false } : m)));
+  }
+
   async function handleSend() {
     const text = input.trim();
-    if (!text || !selectedAgentId || sending) return;
+    if (!text || !selectedAgentId || sending || pendingApproval) return;
     setError("");
     setInput("");
     setSending(true);
@@ -327,7 +765,6 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
     ]);
 
     const { token, tenantId: tid } = getAuth();
-    let newThreadId = activeThreadId;
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -354,87 +791,7 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
         throw new Error(err?.error?.message || `HTTP ${resp.status}`);
       }
 
-      const reader = resp.body?.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      while (reader) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        const blocks = buffer.split("\n\n");
-        buffer = blocks.pop() || "";
-
-        for (const block of blocks) {
-          const lines = block.split("\n");
-          let evType = "";
-          let dataStr = "";
-          for (const line of lines) {
-            if (line.startsWith("event:")) evType = line.slice(6).trim();
-            if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-          }
-          if (!dataStr) continue;
-          let payload: any;
-          try {
-            payload = JSON.parse(dataStr);
-          } catch {
-            continue;
-          }
-
-          if (evType === "run.started") {
-            if (payload.thread_id && !newThreadId) {
-              newThreadId = payload.thread_id;
-              setActiveThreadId(payload.thread_id);
-            }
-            setMessages((prev) =>
-              prev.map((m) => (m.id === asstMsgId ? { ...m, trace_id: payload.trace_id } : m)),
-            );
-          } else if (evType === "llm.delta") {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === asstMsgId ? { ...m, content: m.content + (payload.delta || "") } : m,
-              ),
-            );
-          } else if (evType === "artifact.created") {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === asstMsgId ? { ...m, artifacts: [...(m.artifacts || []), payload] } : m,
-              ),
-            );
-          } else if (["tool.started", "tool.completed", "skill.loaded", "subagent.spawned"].includes(evType)) {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === asstMsgId
-                  ? { ...m, steps: [...(m.steps || []), { type: evType, ...payload }] }
-                  : m,
-              ),
-            );
-          } else if (evType === "run.failed") {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === asstMsgId
-                  ? { ...m, content: m.content + `\n\n[Error] ${payload.error}`, streaming: false }
-                  : m,
-              ),
-            );
-          } else if (evType === "run.completed") {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === asstMsgId
-                  ? {
-                      ...m,
-                      trace_id: payload.trace_id || m.trace_id,
-                      usage: payload.usage,
-                      latency_ms: payload.latency_ms,
-                      streaming: false,
-                    }
-                  : m,
-              ),
-            );
-          }
-        }
-      }
+      await consumeRunSse(resp, asstMsgId, activeThreadId);
       await loadSidebar();
     } catch (e: any) {
       if (e?.name === "AbortError") {
@@ -449,6 +806,101 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
         setError(e.message);
         setMessages((prev) =>
           prev.map((m) => (m.id === asstMsgId ? { ...m, content: `请求失败: ${e.message}`, streaming: false } : m)),
+        );
+      }
+    } finally {
+      abortRef.current = null;
+      setSending(false);
+    }
+  }
+
+  async function handleSubmitApproval(decisions: ApprovalDecision[]) {
+    if (!pendingApproval || sending) return;
+    const currentApproval = pendingApproval;
+    setError("");
+    setSending(true);
+    setPendingApproval(null);
+
+    // Find target assistant message to continue streaming into
+    const lastAsst = [...messages].reverse().find((m) => m.role === "assistant");
+    const targetMsgId =
+      (currentApproval.assistant_message_id &&
+        messages.some((m) => m.id === currentApproval.assistant_message_id) &&
+        currentApproval.assistant_message_id) ||
+      lastAsst?.id ||
+      `local-a-${Date.now()}`;
+
+    const approvalStep = {
+      type: "approval.resolved",
+      decisions,
+      action_requests: currentApproval.action_requests,
+    };
+
+    if (messages.some((m) => m.id === targetMsgId)) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === targetMsgId
+            ? {
+                ...m,
+                content: m.content && !m.content.endsWith("\n") ? `${m.content}\n\n` : m.content,
+                steps: [...(m.steps || []), approvalStep],
+                streaming: true,
+              }
+            : m,
+        ),
+      );
+    } else {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: targetMsgId,
+          role: "assistant",
+          content: "",
+          steps: [approvalStep],
+          artifacts: [],
+          trace_id: currentApproval.trace_id,
+          streaming: true,
+        },
+      ]);
+    }
+
+    const { token, tenantId: tid } = getAuth();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const resp = await fetch(`/api/v1/runs/${currentApproval.run_id}/resume`, {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "X-Tenant-ID": tid,
+        },
+        body: JSON.stringify({ decisions }),
+      });
+
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ error: { message: resp.statusText } }));
+        throw new Error(err?.error?.message || `HTTP ${resp.status}`);
+      }
+
+      await consumeRunSse(resp, targetMsgId, activeThreadId);
+      await loadSidebar();
+    } catch (e: any) {
+      if (e?.name === "AbortError") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === targetMsgId
+              ? { ...m, content: m.content ? `${m.content}\n\n*(已手动停止生成)*` : "*(已手动停止生成)*", streaming: false }
+              : m,
+          ),
+        );
+      } else {
+        setError(e.message);
+        setPendingApproval(currentApproval);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === targetMsgId ? { ...m, streaming: false } : m)),
         );
       }
     } finally {
@@ -581,34 +1033,70 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
                   )}
 
                   <div className={`max-w-[82%] space-y-2 ${isUser ? "items-end" : "items-start"}`}>
-                    {!isUser && msg.steps && msg.steps.length > 0 && (
-                      <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl overflow-hidden">
-                        <button
-                          onClick={() => setExpandedSteps((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
-                          className="w-full flex items-center justify-between px-3 py-2 text-[11px] text-zinc-300 hover:bg-zinc-800/60"
-                        >
-                          <span className="flex items-center gap-1.5">
-                            <Wrench className="w-3 h-3 text-amber-400" />
-                            执行过程（{msg.steps.length} 个 Skill / Tool 事件）
-                          </span>
-                          {stepsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                        </button>
-                        {stepsOpen && (
-                          <div className="px-3 pb-2.5 space-y-1.5 border-t border-zinc-800/80 pt-2">
-                            {msg.steps.map((st, i) => (
-                              <div key={i} className="text-[11px] bg-zinc-950 rounded-lg p-2 font-mono text-zinc-300 border border-zinc-800/60">
-                                <div className="flex items-center gap-1.5 text-amber-300">
-                                  {st.type === "skill.loaded" ? <Sparkles className="w-3 h-3 text-emerald-400" /> : <Wrench className="w-3 h-3" />}
-                                  <span>{st.type}</span>
-                                  <span className="text-zinc-400">{st.tool_name || st.skill_slug || st.subagent_name}</span>
-                                </div>
-                                {st.output && <div className="text-zinc-400 mt-1 truncate">{String(st.output)}</div>}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                    {!isUser && msg.steps && msg.steps.length > 0 && (() => {
+                      const items = summarizeSteps(msg.steps, msg.streaming);
+                      const runningStep = items.find((it) => it.status === "running");
+                      const isExpanded = stepsOpen || Boolean(runningStep);
+                      return (
+                        <div className="bg-zinc-900/90 border border-zinc-800 rounded-xl overflow-hidden">
+                          <button
+                            onClick={() => setExpandedSteps((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
+                            className="w-full flex items-center justify-between gap-3 px-3 py-2 text-[11px] text-zinc-300 hover:bg-zinc-800/60 transition"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              {runningStep ? (
+                                <Loader2 className="w-3 h-3 text-indigo-400 animate-spin shrink-0" />
+                              ) : (
+                                <Wrench className="w-3 h-3 text-amber-400 shrink-0" />
+                              )}
+                              <span className="truncate">
+                                {runningStep
+                                  ? `正在调用 ${runningStep.name}...`
+                                  : `已调用 ${items.length} 个工具 / Skill`}
+                              </span>
+                            </span>
+                            {isExpanded ? (
+                              <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-500" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0 text-zinc-500" />
+                            )}
+                          </button>
+                          {isExpanded && (
+                            <div className="px-3 pb-2.5 pt-2 border-t border-zinc-800/80 flex flex-wrap gap-1.5">
+                              {items.map((st) => (
+                                <span
+                                  key={st.key}
+                                  className="inline-flex items-center gap-1.5 text-[11px] bg-zinc-950 border border-zinc-800/80 rounded-lg px-2.5 py-1 font-mono text-zinc-200"
+                                >
+                                  {st.kind === "skill" ? (
+                                    <Sparkles className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  ) : st.kind === "approval" ? (
+                                    <ShieldCheck className="w-3 h-3 text-amber-400 shrink-0" />
+                                  ) : (
+                                    <Wrench className="w-3 h-3 text-amber-400 shrink-0" />
+                                  )}
+                                  <span>{st.name}</span>
+                                  {st.status === "running" ? (
+                                    <Loader2 className="w-3 h-3 text-indigo-400 animate-spin shrink-0" />
+                                  ) : st.status === "error" ? (
+                                    <AlertCircle className="w-3 h-3 text-rose-400 shrink-0" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  )}
+                                  {st.latencyMs != null && st.status !== "running" && (
+                                    <span className="text-[10px] text-zinc-500">
+                                      {st.latencyMs >= 1000
+                                        ? `${(st.latencyMs / 1000).toFixed(1)}s`
+                                        : `${st.latencyMs}ms`}
+                                    </span>
+                                  )}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <div
                       className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
@@ -623,6 +1111,8 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
                         <MarkdownMessage content={msg.content} />
                       ) : msg.streaming ? (
                         <span className="text-zinc-400">思考中...</span>
+                      ) : pendingApproval ? (
+                        <span className="text-amber-300/90 text-xs">已暂停，等待下方人工审批确认后继续执行...</span>
                       ) : null}
                       {msg.streaming && <span className="inline-block w-1.5 h-4 ml-1 bg-indigo-400 animate-pulse align-middle" />}
                     </div>
@@ -664,6 +1154,13 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
                 </div>
               );
             })}
+            {pendingApproval && (
+              <ApprovalRequestCard
+                approval={pendingApproval}
+                submitting={sending}
+                onSubmit={handleSubmitApproval}
+              />
+            )}
           </div>
           <div ref={bottomRef} />
         </div>
@@ -673,12 +1170,17 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
           <div className="max-w-3xl mx-auto bg-zinc-900/90 border border-zinc-800 focus-within:border-indigo-500/80 rounded-2xl p-2.5 transition shadow-lg">
             <textarea
               rows={2}
-              className="w-full bg-transparent px-2 py-1 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none resize-none"
-              placeholder="输入消息...（Enter 发送，Shift + Enter 换行）"
+              disabled={Boolean(pendingApproval)}
+              className="w-full bg-transparent px-2 py-1 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none resize-none disabled:opacity-50"
+              placeholder={
+                pendingApproval
+                  ? "请先完成上方工具执行的人工审批后再继续对话..."
+                  : "输入消息...（Enter 发送，Shift + Enter 换行）"
+              }
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   handleSend();
                 }
@@ -738,7 +1240,7 @@ export function ChatPanel({ tenantId, onInspectTrace }: ChatPanelProps) {
                 </button>
               ) : (
                 <button
-                  disabled={!input.trim() || !selectedAgentId}
+                  disabled={!input.trim() || !selectedAgentId || Boolean(pendingApproval)}
                   onClick={handleSend}
                   className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
                 >

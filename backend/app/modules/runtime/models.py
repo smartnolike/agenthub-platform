@@ -77,6 +77,7 @@ class AgentRun(Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="running")
     input_preview: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    metadata_: Mapped[dict] = mapped_column("metadata", JSONType, nullable=False, default=dict)
     started_at: Mapped[datetime] = mapped_column(TZDateTime, nullable=False, default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(TZDateTime, nullable=True)
 

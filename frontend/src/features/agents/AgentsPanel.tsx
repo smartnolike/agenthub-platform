@@ -185,7 +185,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
   const [eSandbox, setESandbox] = useState<SandboxPolicyState>(DEFAULT_SANDBOX);
   const [skillConfigs, setSkillConfigs] = useState<Record<string, { pinned_version_id: string | null }>>({});
   const [skillVersionsMap, setSkillVersionsMap] = useState<Record<string, any[]>>({});
-  const [selectedTools, setSelectedTools] = useState<string[]>([]);
+  const [toolConfigs, setToolConfigs] = useState<Record<string, { require_approval_override: boolean | null }>>({});
   const [mcpConfigs, setMcpConfigs] = useState<
     Record<string, { allowed_tools: string[] | null; approval_required_tools: string[] }>
   >({});
@@ -300,7 +300,14 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
         ensureSkillVersionsLoaded(x.skill_id);
       }
       setSkillConfigs(nextSkillCfg);
-      setSelectedTools((detail.tool_bindings || []).filter((x: any) => x.enabled).map((x: any) => x.custom_tool_id));
+      const nextToolCfg: Record<string, { require_approval_override: boolean | null }> = {};
+      for (const x of (detail.tool_bindings || []).filter((b: any) => b.enabled)) {
+        nextToolCfg[x.custom_tool_id] = {
+          require_approval_override:
+            typeof x.require_approval_override === "boolean" ? x.require_approval_override : null,
+        };
+      }
+      setToolConfigs(nextToolCfg);
 
       const nextMcpCfg: Record<string, { allowed_tools: string[] | null; approval_required_tools: string[] }> = {};
       for (const x of (detail.mcp_bindings || []).filter((b: any) => b.enabled)) {
@@ -334,6 +341,26 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
       }
       ensureSkillVersionsLoaded(skillId);
       return { ...prev, [skillId]: { pinned_version_id: null } };
+    });
+  }
+
+  function toggleToolSelection(toolId: string) {
+    setToolConfigs((prev) => {
+      if (prev[toolId]) {
+        const copy = { ...prev };
+        delete copy[toolId];
+        return copy;
+      }
+      return { ...prev, [toolId]: { require_approval_override: null } };
+    });
+  }
+
+  function toggleToolApprovalOverride(toolId: string, toolDefaultApproval: boolean) {
+    setToolConfigs((prev) => {
+      const cur = prev[toolId];
+      if (!cur) return prev;
+      const effective = cur.require_approval_override ?? toolDefaultApproval;
+      return { ...prev, [toolId]: { require_approval_override: !effective } };
     });
   }
 
@@ -396,7 +423,13 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
         }),
         apiFetch(`/agents/${editAgent.id}/bindings/tools`, {
           method: "PUT",
-          body: JSON.stringify(selectedTools.map((id) => ({ custom_tool_id: id, enabled: true }))),
+          body: JSON.stringify(
+            Object.entries(toolConfigs).map(([custom_tool_id, cfg]) => ({
+              custom_tool_id,
+              require_approval_override: cfg.require_approval_override,
+              enabled: true,
+            })),
+          ),
         }),
         apiFetch(`/agents/${editAgent.id}/bindings/mcp`, {
           method: "PUT",
@@ -500,10 +533,6 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
     } catch (err: any) {
       setError(err.message);
     }
-  }
-
-  function toggleId(list: string[], setList: React.Dispatch<React.SetStateAction<string[]>>, id: string) {
-    setList(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   }
 
   async function runAgentStream() {
@@ -858,7 +887,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
                 editTab === "bindings" ? "bg-indigo-600 text-white shadow-sm" : "text-zinc-400 hover:text-zinc-200"
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5" /> 能力挂载（{Object.keys(skillConfigs).length + selectedTools.length + Object.keys(mcpConfigs).length} 已选）
+              <Sparkles className="w-3.5 h-3.5" /> 能力挂载（{Object.keys(skillConfigs).length + Object.keys(toolConfigs).length + Object.keys(mcpConfigs).length} 已选）
             </button>
           </div>
 
@@ -955,32 +984,59 @@ export function AgentsPanel({ tenantId, isPlatformAdmin }: AgentsPanelProps) {
                 </div>
               </div>
 
-              {/* Custom Tools */}
+              {/* Custom Tools (with Per-Agent Approval Override) */}
               <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-indigo-300 flex items-center justify-between">
                   <span className="flex items-center gap-1.5"><Wrench className="w-3.5 h-3.5" /> 自定义 Tools</span>
-                  <span className="text-[10px] bg-indigo-500/15 px-2 py-0.5 rounded-full">{selectedTools.length}</span>
+                  <span className="text-[10px] bg-indigo-500/15 px-2 py-0.5 rounded-full">{Object.keys(toolConfigs).length}</span>
                 </div>
                 <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
                   {tools.map((t) => {
-                    const checked = selectedTools.includes(t.id);
+                    const cfg = toolConfigs[t.id];
+                    const checked = Boolean(cfg);
+                    const effectiveApproval = cfg
+                      ? (cfg.require_approval_override ?? Boolean(t.require_approval))
+                      : Boolean(t.require_approval);
                     return (
                       <div
                         key={t.id}
-                        onClick={() => toggleId(selectedTools, setSelectedTools, t.id)}
-                        className={`cursor-pointer p-2.5 rounded-xl border transition flex items-start justify-between gap-2 ${
+                        className={`p-2.5 rounded-xl border transition space-y-2 ${
                           checked
                             ? "bg-indigo-500/10 border-indigo-500/40"
                             : "bg-zinc-900/50 border-zinc-800/80 hover:border-zinc-700"
                         }`}
                       >
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-zinc-100 truncate">{t.display_name}</div>
-                          <div className="text-[10px] text-zinc-500 font-mono mt-0.5 truncate">{t.tool_type} · {t.name}</div>
+                        <div
+                          onClick={() => toggleToolSelection(t.id)}
+                          className="cursor-pointer flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-zinc-100 truncate">{t.display_name}</div>
+                            <div className="text-[10px] text-zinc-500 font-mono mt-0.5 truncate">{t.tool_type} · {t.name}</div>
+                          </div>
+                          <span className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${checked ? "bg-indigo-500 border-indigo-400 text-white" : "border-zinc-700"}`}>
+                            {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                          </span>
                         </div>
-                        <span className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${checked ? "bg-indigo-500 border-indigo-400 text-white" : "border-zinc-700"}`}>
-                          {checked && <Check className="w-3 h-3 stroke-[3]" />}
-                        </span>
+                        {checked && (
+                          <div className="pt-1.5 border-t border-indigo-500/20 flex items-center justify-between text-[10px]">
+                            <span className="text-zinc-400">
+                              执行前人工审批{cfg.require_approval_override === null ? "（继承工具默认）" : "（已覆盖）"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleToolApprovalOverride(t.id, Boolean(t.require_approval))}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border transition ${
+                                effectiveApproval
+                                  ? "bg-amber-500/20 border-amber-500/40 text-amber-300 font-medium"
+                                  : "bg-zinc-900 border-zinc-700 text-zinc-400 hover:text-zinc-200"
+                              }`}
+                            >
+                              <Shield className="w-3 h-3" />
+                              {effectiveApproval ? "需审批" : "直接执行"}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
