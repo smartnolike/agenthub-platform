@@ -55,6 +55,8 @@ class DockerSandboxProvider:
             "none" if spec.network_egress == "none" else "bridge",
             "-w",
             "/workspace",
+            "--entrypoint",
+            "",
             spec.image,
             "sh",
             "-c",
