@@ -109,7 +109,7 @@
 ### 2.6 Agent Hub 与版本发布（`agents`）
 | Method | Endpoint | 说明 | 权限要求 |
 | :--- | :--- | :--- | :--- |
-| `GET/POST/PATCH/DELETE` | `/agents` (`GET /agents/{id}` 含绑定回显，`DELETE` 软归档保护审计) | Agent 列表、详情、草稿编排与安全归档删除 | `developer`+ |
+| `GET/POST/PATCH/DELETE` | `/agents` (`GET /agents/{id}` 含绑定回显，`DELETE` 软归档保护审计；`harness_config.recursion_limit` 可配置最大循环步数，默认 `40`，范围 `10~250`) | Agent 列表、详情、草稿编排与安全归档删除 | `developer`+ |
 | `POST` | `/agents/{id}/fork` | 将全局模板或已有 Agent 一键克隆为当前租户私有 Agent | `developer`+ |
 | `PUT` | `/agents/{id}/bindings/skills` | 更新草稿态 Skill 绑定列表（可锁定 `pinned_version_id`） | `developer`+ |
 | `PUT` | `/agents/{id}/bindings/tools` | 更新草稿态自定义/内置工具绑定与审批覆盖 | `developer`+ |

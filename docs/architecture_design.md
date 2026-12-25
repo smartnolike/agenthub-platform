@@ -140,7 +140,7 @@ flowchart TD
 | **渐进式** | `progressive` | `SKILL.md`（YAML Frontmatter 元数据 + 指令正文）+ `references/` + `scripts/` 打包存于对象存储 | **两阶段按需加载**：启动时仅注入极简目录（`name` + `description`）；运行时提供内置工具 `load_skill(name)` / `read_skill_file(name, path)`，由 Agent 按需读取正文与脚本 | 复杂工作流、带参考文档和可执行脚本的专业技能包 |
 
 * **GitHub 解析与 Monorepo 批量同步管线（GitHub Importer）**：
-  1. 支持**单个 Skill 导入**（仓库 URL + 分支/子目录，如 `https://github.com/org/repo/tree/master/skills/sql-audit`）以及**仓库目录批量同步（Monorepo Sync）**——调用 `POST /skills/github/discover` 一次性扫描指定分支（留空自动探测默认分支）及根目录（如 `skills`）下所有含 `SKILL.md` 的子目录并标注 `new` / `update` / `up_to_date` 状态，勾选后通过 `POST /skills/github/batch-sync` 单次拉树批量创建或更新（Commit 未变自动幂等跳过）。
+  1. 同时支持**公网 GitHub（`github.com`）与企业内部 GitHub Enterprise Server（自动识别自定义域名并路由至 `<origin>/api/v3`）**；支持**单个 Skill 导入**以及**仓库目录批量同步（Monorepo Sync）**——调用 `POST /skills/github/discover` 一次性扫描指定分支（默认留空自动探测仓库默认分支）及根目录（如 `skills`）下所有含 `SKILL.md` 的子目录并标注 `new` / `update` / `up_to_date` 状态，勾选后通过 `POST /skills/github/batch-sync` 单次拉树批量创建或更新（Commit 未变自动幂等跳过）。公网下载优先走 `raw.githubusercontent.com` 以节省 REST API 配额，私有库与内网 GHES 自动走 REST Blobs API，并对 `401/403/404/422`（含限流与默认分支提示）提供可读报错。
   2. 校验 `SKILL.md` Frontmatter，扫描非法路径（防路径穿越 `../`），计算内容 SHA-256 生成不可变 `skill_versions` 快照并归档对象存储；控制台提供**类 GitHub 文件树 + Markdown 富文本 / 源码切换**详情预览页。
   3. 支持一键 **Sync（检查更新并发布新版本）** 与历史版本一键回滚，Agent 可锁定特定版本或跟随 `latest`。
 
@@ -207,8 +207,8 @@ class AgentHarness(Protocol):
   * `subagent.spawned` / `subagent.completed`（适配 `deepagents` 子 Agent 委派）
 * **首个实现 `DeepAgentsHarness`**：
   * 底层调用 LangChain `deepagents`（`create_deep_agent`），通过全局 `AsyncConnectionPool` 挂载 **`AsyncPostgresSaver` Checkpointer**（独立隔离在 PostgreSQL `langgraph_cp` Schema，避免与 Alembic 业务迁移冲突；本地单测自动降级 `MemorySaver`）。
-  * 使用复合键 `thread_id = "{tenant_id}:{agent_id}:{thread_id}"` 保证多租户、多 Agent、多会话的状态强隔离，并确保 `aget_state()` 与 `Command(resume=...)` 断点续跑稳定工作；挂起时在 `agent_runs.metadata` 持久化 `pending_interrupt` 与运行参数，刷新页面也能还原审批卡片。
-  * 支持对话级动态覆盖 `model_override` 与 `reasoning_effort`（`off | low | medium | high`，跨 OpenAI / Anthropic / Gemini / Vertex AI 自动映射推理预算，并开启 `stream_usage=True` 精确核算流式 Token 与费用）；渐进式 Skill 加载时自动将 `scripts/` 同步到已启用的沙箱 `/skills/<slug>/` 目录；所有事件通过 `astream_events` 映射为标准 `AgentEvent`。
+  * 使用复合键 `thread_id = "{tenant_id}:{agent_id}:{thread_id}"` 保证多租户、多 Agent、多会话的状态强隔离，并确保 `aget_state()` 与 `Command(resume=...)` 断点续跑稳定工作；挂起时在 `agent_runs.metadata` 持久化 `pending_interrupt` 与运行参数，刷新页面也能还原审批卡片；正常执行与 HITL 续跑均从 `harness_config.recursion_limit` 读取 LangGraph 最大循环步数（默认 **`40`**，允许范围 `10 ~ 250`，可在 Agent 编排工作台按 Agent 定制并随发布固化进版本快照）。
+  * 支持对话级动态覆盖 `model_override` 与 `reasoning_effort`（`off | low | medium | high`，跨 OpenAI / Anthropic / Gemini / Vertex AI 自动映射推理预算，并开启 `stream_usage=True` 精确核算流式 Token 与费用）；渐进式 Skill 加载时自动将 `scripts/` 同步到已启用的沙箱 `/skills/<slug>/` 目录（同步异常记录日志并显式回报 `[Sandbox Script Sync Error]`）；所有事件通过 `astream_events` 映射为标准 `AgentEvent`。
 
 #### B. `SandboxProvider` 可插拔沙箱抽象
 
@@ -224,7 +224,7 @@ class SandboxProvider(Protocol):
 ```
 
 * **内置双实现（本地开发 + GKE 生产）与 TTL 自动回收**：
-  1. **`DockerSandboxProvider`（本地开发）**：基于本地 Docker Engine 启动受限容器（非 root、`--cap-drop=ALL`、CPU/内存/PID 限额、只读根文件系统 + 可写 `/workspace`），按 `thread_id` 复用并由后台 **`SandboxSweeper`** 每 60 秒自动回收超时空闲容器。
+  1. **`DockerSandboxProvider`（本地开发）**：通过线程池 `asyncio.to_thread(subprocess.run)` 调用本机 Docker CLI（原生兼容 Windows `SelectorEventLoop` / `uvicorn --reload` 与 macOS/Linux），启动受限容器（`--cap-drop=ALL`、`--security-opt=no-new-privileges`、内存/PID 限额、网络隔离策略、`--entrypoint ""` 屏蔽自定义镜像自带 ENTRYPOINT 以稳定保活），文件读写采用 `shlex.quote` + 原始二进制 stdin/stdout 流式传输（无 base64 截断限制），按 `thread_id` 复用并由后台 **`SandboxSweeper`** 每 60 秒自动回收超时空闲容器。
   2. **`GKEAgentSandboxProvider`（GKE 生产主力）**：直接对接 Google 开源的 **GKE Agent Sandbox**（`kubernetes-sigs/agent-sandbox`），通过 K8s `SandboxClaim` 从 **`WarmPool`** 亚秒级领取 gVisor 内核级隔离 Pod，由 **`SandboxSweeper`** 自动释放过期 `SandboxClaim`；并遵循**零宿主机凭据注入**红线。
 
 ---
