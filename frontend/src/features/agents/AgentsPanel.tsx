@@ -25,6 +25,7 @@ import {
   Terminal,
   Trash2,
   Wrench,
+  X,
 } from "lucide-react";
 import { ConfirmModal } from "../../components/ConfirmModal";
 import { Modal } from "../../components/Modal";
@@ -218,6 +219,9 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
   const [mcpConfigs, setMcpConfigs] = useState<
     Record<string, { allowed_tools: string[] | null; approval_required_tools: string[] }>
   >({});
+  const [bindSkillQuery, setBindSkillQuery] = useState("");
+  const [bindToolQuery, setBindToolQuery] = useState("");
+  const [bindMcpQuery, setBindMcpQuery] = useState("");
   const [savingConfig, setSavingConfig] = useState(false);
 
   // Versions & Publish Modal
@@ -333,6 +337,9 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
       const detail = await apiFetch(`/agents/${agent.id}`);
       setEditAgent(detail);
       setEditTab("base");
+      setBindSkillQuery("");
+      setBindToolQuery("");
+      setBindMcpQuery("");
       setEPrompt(detail.system_prompt || "");
       setEModelId(detail.default_model_id || "");
       setESandbox({
@@ -638,6 +645,48 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
   const skillById = useMemo(() => Object.fromEntries(skills.map((s) => [s.id, s])), [skills]);
   const toolById = useMemo(() => Object.fromEntries(tools.map((t) => [t.id, t])), [tools]);
   const mcpById = useMemo(() => Object.fromEntries(mcps.map((m) => [m.id, m])), [mcps]);
+
+  const filteredBindSkills = useMemo(() => {
+    const q = bindSkillQuery.trim().toLowerCase();
+    if (!q) return skills;
+    return skills.filter(
+      (s) =>
+        s.name?.toLowerCase().includes(q) ||
+        s.slug?.toLowerCase().includes(q) ||
+        s.kind?.toLowerCase().includes(q) ||
+        s.description?.toLowerCase().includes(q),
+    );
+  }, [skills, bindSkillQuery]);
+
+  const filteredBindTools = useMemo(() => {
+    const q = bindToolQuery.trim().toLowerCase();
+    if (!q) return tools;
+    return tools.filter(
+      (t) =>
+        t.display_name?.toLowerCase().includes(q) ||
+        t.name?.toLowerCase().includes(q) ||
+        t.tool_type?.toLowerCase().includes(q) ||
+        t.description?.toLowerCase().includes(q),
+    );
+  }, [tools, bindToolQuery]);
+
+  const filteredBindMcps = useMemo(() => {
+    const q = bindMcpQuery.trim().toLowerCase();
+    if (!q) return mcps;
+    return mcps.filter((m) => {
+      if (
+        m.name?.toLowerCase().includes(q) ||
+        m.slug?.toLowerCase().includes(q) ||
+        m.transport?.toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      const cached: any[] = m.cached_tools || [];
+      return cached.some(
+        (ct) => ct.name?.toLowerCase().includes(q) || ct.description?.toLowerCase().includes(q),
+      );
+    });
+  }, [mcps, bindMcpQuery]);
 
   return (
     <div className="space-y-6">
@@ -1467,16 +1516,37 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
 
           {editTab === "bindings" && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-              {/* Skills (with Version Pinning) */}
+              {/* Skills (with Search & Version Pinning) */}
               <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-amber-300 flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5" /> Skills
                   </span>
-                  <span className="text-[10px] bg-amber-500/15 px-2 py-0.5 rounded-full">{Object.keys(skillConfigs).length}</span>
+                  <span className="text-[10px] bg-amber-500/15 px-2 py-0.5 rounded-full">
+                    {Object.keys(skillConfigs).length} / {skills.length}
+                  </span>
+                </div>
+                <div className="relative">
+                  <Search className="w-3 h-3 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={bindSkillQuery}
+                    onChange={(e) => setBindSkillQuery(e.target.value)}
+                    placeholder={tr("搜索 Skill 名称 / slug...", "Search skills...")}
+                    className="w-full bg-zinc-900 border border-zinc-800 focus:border-amber-500/60 rounded-lg pl-7 pr-6 py-1.5 text-[11px] text-zinc-200 placeholder-zinc-500 focus:outline-none"
+                  />
+                  {bindSkillQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setBindSkillQuery("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {skills.map((s) => {
+                  {filteredBindSkills.map((s) => {
                     const cfg = skillConfigs[s.id];
                     const checked = Boolean(cfg);
                     const vers = skillVersionsMap[s.id] || [];
@@ -1531,22 +1601,47 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                       </div>
                     );
                   })}
-                  {skills.length === 0 && (
-                    <div className="text-[11px] text-zinc-600 text-center py-6">{tr("暂无可用 Skill", "No skills available")}</div>
+                  {filteredBindSkills.length === 0 && (
+                    <div className="text-[11px] text-zinc-600 text-center py-6">
+                      {bindSkillQuery.trim()
+                        ? tr("无匹配的 Skill", "No matching skills")
+                        : tr("暂无可用 Skill", "No skills available")}
+                    </div>
                   )}
                 </div>
               </div>
 
-              {/* Custom Tools (with Per-Agent Approval Override) */}
+              {/* Custom Tools (with Search & Unified ShieldAlert HITL Toggle) */}
               <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-indigo-300 flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <Wrench className="w-3.5 h-3.5" /> {tr("自定义 Tools", "Custom Tools")}
                   </span>
-                  <span className="text-[10px] bg-indigo-500/15 px-2 py-0.5 rounded-full">{Object.keys(toolConfigs).length}</span>
+                  <span className="text-[10px] bg-indigo-500/15 px-2 py-0.5 rounded-full">
+                    {Object.keys(toolConfigs).length} / {tools.length}
+                  </span>
+                </div>
+                <div className="relative">
+                  <Search className="w-3 h-3 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={bindToolQuery}
+                    onChange={(e) => setBindToolQuery(e.target.value)}
+                    placeholder={tr("搜索 Tool 名称 / 函数名...", "Search tools...")}
+                    className="w-full bg-zinc-900 border border-zinc-800 focus:border-indigo-500/60 rounded-lg pl-7 pr-6 py-1.5 text-[11px] text-zinc-200 placeholder-zinc-500 focus:outline-none"
+                  />
+                  {bindToolQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setBindToolQuery("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
                 <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
-                  {tools.map((t) => {
+                  {filteredBindTools.map((t) => {
                     const cfg = toolConfigs[t.id];
                     const checked = Boolean(cfg);
                     const effectiveApproval = cfg
@@ -1580,50 +1675,89 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                           </span>
                         </div>
                         {checked && (
-                          <div className="pt-1.5 border-t border-indigo-500/20 flex items-center justify-between text-[10px]">
-                            <span className="text-zinc-400">
-                              {tr("执行前人工审批", "HITL Approval")}
-                              {cfg.require_approval_override === null
-                                ? tr("（继承工具默认）", " (default)")
-                                : tr("（已覆盖）", " (override)")}
+                          <div className="pt-1.5 border-t border-indigo-500/20 flex items-center justify-between gap-2 text-[10px]">
+                            <span className="text-zinc-400 truncate">
+                              {tr("HITL 审批", "HITL Approval")}
+                              <span className="text-zinc-500">
+                                {cfg.require_approval_override === null
+                                  ? tr(" · 默认", " · default")
+                                  : tr(" · 已覆盖", " · override")}
+                              </span>
                             </span>
                             <button
                               type="button"
                               onClick={() => toggleToolApprovalOverride(t.id, Boolean(t.require_approval))}
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border transition ${
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border transition shrink-0 ${
                                 effectiveApproval
-                                  ? "bg-amber-500/20 border-amber-500/40 text-amber-300 font-medium"
-                                  : "bg-zinc-900 border-zinc-700 text-zinc-400 hover:text-zinc-200"
+                                  ? "bg-amber-500/15 border-amber-500/40 text-amber-400 font-medium"
+                                  : "bg-zinc-900 border-zinc-800 text-zinc-500 hover:text-zinc-200"
                               }`}
+                              title={
+                                effectiveApproval
+                                  ? tr("已标记需人工审批 (点击取消)", "HITL approval required (click to disable)")
+                                  : tr("标记为高危工具需人工审批", "Mark tool as requiring HITL approval")
+                              }
                             >
-                              <Shield className="w-3 h-3" />
-                              {effectiveApproval ? tr("需审批", "Required") : tr("直接执行", "Auto")}
+                              <ShieldAlert className="w-3 h-3" />
+                              <span>{effectiveApproval ? tr("需审批", "HITL") : tr("直行", "Auto")}</span>
                             </button>
                           </div>
                         )}
                       </div>
                     );
                   })}
-                  {tools.length === 0 && (
-                    <div className="text-[11px] text-zinc-600 text-center py-6">{tr("暂无可用 Tool", "No tools available")}</div>
+                  {filteredBindTools.length === 0 && (
+                    <div className="text-[11px] text-zinc-600 text-center py-6">
+                      {bindToolQuery.trim()
+                        ? tr("无匹配的 Tool", "No matching tools")
+                        : tr("暂无可用 Tool", "No tools available")}
+                    </div>
                   )}
                 </div>
               </div>
 
-              {/* MCP Servers (with Per-Tool Whitelist & Approval Flag) */}
+              {/* MCP Servers (with Search, Tool-Level Search, Whitelist & ShieldAlert Approval) */}
               <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
                 <div className="text-xs font-semibold text-emerald-300 flex items-center justify-between">
                   <span className="flex items-center gap-1.5">
                     <Server className="w-3.5 h-3.5" /> MCP Servers
                   </span>
-                  <span className="text-[10px] bg-emerald-500/15 px-2 py-0.5 rounded-full">{Object.keys(mcpConfigs).length}</span>
+                  <span className="text-[10px] bg-emerald-500/15 px-2 py-0.5 rounded-full">
+                    {Object.keys(mcpConfigs).length} / {mcps.length}
+                  </span>
+                </div>
+                <div className="relative">
+                  <Search className="w-3 h-3 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={bindMcpQuery}
+                    onChange={(e) => setBindMcpQuery(e.target.value)}
+                    placeholder={tr("搜索 MCP 服务或工具名...", "Search MCP server or tool...")}
+                    className="w-full bg-zinc-900 border border-zinc-800 focus:border-emerald-500/60 rounded-lg pl-7 pr-6 py-1.5 text-[11px] text-zinc-200 placeholder-zinc-500 focus:outline-none"
+                  />
+                  {bindMcpQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setBindMcpQuery("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {mcps.map((m) => {
+                  {filteredBindMcps.map((m) => {
                     const cfg = mcpConfigs[m.id];
                     const checked = Boolean(cfg);
                     const cachedList: any[] = m.cached_tools || [];
                     const allNames = cachedList.map((ct) => ct.name).filter(Boolean);
+                    const q = bindMcpQuery.trim().toLowerCase();
+                    const matchingTools = q
+                      ? cachedList.filter(
+                          (ct) => ct.name?.toLowerCase().includes(q) || ct.description?.toLowerCase().includes(q),
+                        )
+                      : cachedList;
+                    const visibleTools = q && matchingTools.length > 0 ? matchingTools : cachedList;
                     return (
                       <div
                         key={m.id}
@@ -1641,6 +1775,11 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                             <div className="text-xs font-medium text-zinc-100 truncate">{m.name}</div>
                             <div className="text-[10px] text-zinc-500 mt-0.5">
                               {m.transport} · {cachedList.length} tools
+                              {q && matchingTools.length > 0 && (
+                                <span className="text-emerald-400 ml-1">
+                                  ({tr(`命中 ${matchingTools.length} 个工具`, `${matchingTools.length} matched`)})
+                                </span>
+                              )}
                             </div>
                           </div>
                           <span
@@ -1689,7 +1828,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                               </div>
                             ) : (
                               <div className="space-y-1 max-h-36 overflow-y-auto">
-                                {cachedList.map((ct: any) => {
+                                {visibleTools.map((ct: any) => {
                                   const tName = ct.name;
                                   const isAllowed =
                                     cfg.allowed_tools === null || cfg.allowed_tools.includes(tName);
@@ -1740,8 +1879,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                       </div>
                     );
                   })}
-                  {mcps.length === 0 && (
-                    <div className="text-[11px] text-zinc-600 text-center py-6">{tr("暂无可用 MCP", "No MCP servers available")}</div>
+                  {filteredBindMcps.length === 0 && (
+                    <div className="text-[11px] text-zinc-600 text-center py-6">
+                      {bindMcpQuery.trim()
+                        ? tr("无匹配的 MCP 服务或工具", "No matching MCP servers or tools")
+                        : tr("暂无可用 MCP", "No MCP servers available")}
+                    </div>
                   )}
                 </div>
               </div>

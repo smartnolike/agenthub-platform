@@ -119,7 +119,7 @@ flowchart TD
 避免业务代码直接耦合具体 LLM SDK，所有模型调用通过内部 `ModelGateway` 统一解析。
 
 * **两层抽象**：
-  1. **`ModelProvider`（提供商连接）**：已内置 `openai_compatible`、`anthropic`、`google_genai`、`vertex_ai`（支持 GKE Workload Identity ADC 免密与 Service Account JSON）四大适配器，通过注册 `ProviderAdapter` 插件类可扩展新提供商。
+  1. **`ModelProvider`（提供商连接）**：已内置 `openai_compatible`、`anthropic`、`google_genai`、`vertex_ai`（支持 GKE Workload Identity ADC 免密、Service Account JSON 与可选 `extra_config.proxy` 正向代理）四大适配器，通过注册 `ProviderAdapter` 插件类可扩展新提供商。
   2. **`ModelConfig`（逻辑模型）**：绑定某个 Provider 下的具体模型 ID（如 `claude-sonnet-4-6`、`gpt-5`、`gemini-2.5-pro`），配置上下文窗口、能力标签（`tools`、`vision`、`reasoning`）、默认参数以及**输入/输出 Token 单价**。
 * **与 Harness 对接**：`ModelGateway.resolve_chat_model(tenant_id, model_id)` 根据目标 Harness 类型返回适配好的客户端实例（例如给 `deepagents` 返回 LangChain `BaseChatModel`，并挂载统一的 Token/成本回调拦截器）。
 

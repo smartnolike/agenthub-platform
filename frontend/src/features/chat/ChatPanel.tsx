@@ -10,13 +10,19 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Code2,
+  Compass,
   Copy,
   Cpu,
   Download,
+  FileSearch,
   FileText,
   Image as ImageIcon,
+  Lightbulb,
   Loader2,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   Send,
@@ -29,6 +35,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { ConfirmModal } from "../../components/ConfirmModal";
 import { apiFetch, apiRawFetch } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 
@@ -574,7 +581,11 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
   const [error, setError] = useState("");
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [deleteTargetThread, setDeleteTargetThread] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   async function loadSidebar() {
@@ -614,8 +625,10 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
     }
   }
 
-  async function handleDeleteThread(e: React.MouseEvent, threadId: string) {
-    e.stopPropagation();
+  async function confirmDeleteThread() {
+    if (!deleteTargetThread) return;
+    const threadId = deleteTargetThread.id;
+    setDeleteTargetThread(null);
     try {
       await apiFetch(`/threads/${threadId}`, { method: "DELETE" });
       if (activeThreadId === threadId) {
@@ -627,6 +640,28 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
     } catch (err: any) {
       setError(err.message);
     }
+  }
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 60), 220)}px`;
+  }, [input]);
+
+  function handlePickStarterPrompt(promptText: string) {
+    setInput(promptText);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  }
+
+  function handleCopyMessage(msgId: string, content: string) {
+    navigator.clipboard.writeText(content);
+    setCopiedMsgId(msgId);
+    setTimeout(() => {
+      setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+    }, 1500);
   }
 
   useEffect(() => {
@@ -931,57 +966,107 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
 
   const currentAgent = agents.find((a) => a.id === selectedAgentId);
 
+  const starterPrompts = [
+    {
+      icon: Compass,
+      title: tr("了解当前能力", "Explore capabilities"),
+      prompt: tr(
+        "介绍一下你的核心能力，以及当前挂载了哪些工具或技能？",
+        "What are your core capabilities, and which tools or skills do you have access to?",
+      ),
+    },
+    {
+      icon: Lightbulb,
+      title: tr("拆解复杂任务", "Plan a task"),
+      prompt: tr(
+        "帮我拆解一个复杂任务，给出清晰的执行步骤和关键注意事项。",
+        "Help me break down a complex task into clear steps and key considerations.",
+      ),
+    },
+    {
+      icon: FileSearch,
+      title: tr("提炼要点与待办", "Summarize & extract"),
+      prompt: tr(
+        "帮我整理并提炼一段资料的核心结论、风险点与下一步行动清单。",
+        "Summarize key takeaways, risks, and action items from a piece of content.",
+      ),
+    },
+    {
+      icon: Code2,
+      title: tr("代码审查与优化", "Code & debug"),
+      prompt: tr(
+        "协助我审查一段代码或报错信息，指出潜在问题并给出优化方案。",
+        "Help me review a code snippet or error log, identify issues, and suggest improvements.",
+      ),
+    },
+  ];
+
   return (
     <div className="h-[calc(100vh-4.5rem)] flex bg-zinc-900/40 border border-zinc-800/80 rounded-2xl overflow-hidden shadow-xl">
       {/* Left: Thread History Sidebar */}
-      <div className="w-64 border-r border-zinc-800/80 bg-zinc-950/70 flex flex-col p-3 shrink-0">
-        <button
-          onClick={startNewChat}
-          className="w-full flex items-center justify-center gap-1.5 bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-semibold py-2 rounded-xl mb-4 transition shadow-sm"
-        >
-          <Plus className="w-4 h-4" /> {tr("新建对话", "New Chat")}
-        </button>
+      {sidebarOpen && (
+        <div className="w-64 border-r border-zinc-800/80 bg-zinc-950/70 flex flex-col p-3 shrink-0">
+          <button
+            type="button"
+            onClick={startNewChat}
+            className="w-full flex items-center justify-center gap-1.5 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 hover:border-indigo-400/50 text-xs font-semibold py-2.5 rounded-xl mb-4 transition"
+          >
+            <Plus className="w-4 h-4" /> {tr("新建对话", "New Chat")}
+          </button>
 
-        <div className="text-[10px] font-semibold uppercase tracking-widest text-zinc-500 px-2 mb-2">
-          {tr("历史会话", "Threads")} ({threads.length})
-        </div>
+          <div className="text-[10px] font-semibold uppercase tracking-widest text-zinc-500 px-2 mb-2">
+            {tr("历史会话", "Threads")} ({threads.length})
+          </div>
 
-        <div className="flex-1 overflow-y-auto space-y-0.5">
-          {threads.map((t) => (
-            <div
-              key={t.id}
-              onClick={() => openThread(t.id)}
-              className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg cursor-pointer text-xs transition ${
-                activeThreadId === t.id
-                  ? "bg-zinc-800/90 text-white font-medium"
-                  : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-              }`}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-60" />
-                <span className="truncate">{t.title || tr("未命名对话", "Untitled Chat")}</span>
-              </div>
-              <button
-                onClick={(e) => handleDeleteThread(e, t.id)}
-                className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-rose-400 p-0.5"
-                title={tr("删除会话", "Delete thread")}
+          <div className="flex-1 overflow-y-auto space-y-0.5">
+            {threads.map((t) => (
+              <div
+                key={t.id}
+                onClick={() => openThread(t.id)}
+                className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg cursor-pointer text-xs transition ${
+                  activeThreadId === t.id
+                    ? "bg-zinc-800/90 text-white font-medium"
+                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+                }`}
               >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            </div>
-          ))}
-          {threads.length === 0 && (
-            <div className="text-xs text-zinc-600 text-center py-10">{tr("暂无历史会话", "No conversations yet")}</div>
-          )}
+                <div className="flex items-center gap-2 min-w-0">
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                  <span className="truncate">{t.title || tr("未命名对话", "Untitled Chat")}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDeleteTargetThread(t);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-rose-400 p-0.5 transition"
+                  title={tr("删除会话", "Delete thread")}
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+            {threads.length === 0 && (
+              <div className="text-xs text-zinc-600 text-center py-10">{tr("暂无历史会话", "No conversations yet")}</div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Right: Main Chat Workspace */}
       <div className="flex-1 flex flex-col min-w-0 bg-gradient-to-b from-zinc-950/30 to-zinc-950/80">
         {/* Top Bar: Agent Selector */}
         <div className="px-5 py-3 border-b border-zinc-800/80 bg-zinc-950/50 backdrop-blur flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((prev) => !prev)}
+              className="w-8 h-8 rounded-lg border border-zinc-800 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition shrink-0"
+              title={sidebarOpen ? tr("收起历史会话", "Hide history") : tr("展开历史会话", "Show history")}
+            >
+              {sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+            </button>
+            <div className="w-7 h-7 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
               <Bot className="w-4 h-4" />
             </div>
             <select
@@ -997,55 +1082,131 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
               ))}
             </select>
             {currentAgent && (
-              <span className="text-[11px] px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400">
+              <span className="hidden sm:inline-flex text-[11px] px-2.5 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400">
                 {currentAgent.scope} · v{currentAgent.latest_version_number}
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            <span className="text-zinc-500">{tr("版本:", "Version:")}</span>
-            <select
-              className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1 text-xs text-zinc-200"
-              value={runMode}
-              onChange={(e) => setRunMode(e.target.value as "published" | "draft")}
-            >
-              <option value="published">{tr("线上发布版 (published)", "Published (published)")}</option>
-              <option value="draft">{tr("草稿调试态 (draft)", "Draft Debug (draft)")}</option>
-            </select>
+            <span className="text-zinc-500 hidden sm:inline">{tr("版本", "Mode")}</span>
+            <div className="inline-flex items-center bg-zinc-900 border border-zinc-800 rounded-xl p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setRunMode("published")}
+                className={`px-2.5 py-1 rounded-lg transition font-medium border ${
+                  runMode === "published"
+                    ? "bg-indigo-600/25 text-indigo-300 border-indigo-500/40"
+                    : "text-zinc-400 hover:text-zinc-200 border-transparent"
+                }`}
+              >
+                {tr("发布版", "Published")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRunMode("draft")}
+                className={`px-2.5 py-1 rounded-lg transition font-medium border ${
+                  runMode === "draft"
+                    ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                    : "text-zinc-400 hover:text-zinc-200 border-transparent"
+                }`}
+              >
+                {tr("草稿态", "Draft")}
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Messages Stream */}
         <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6">
           {error && (
-            <div className="max-w-3xl mx-auto text-xs text-rose-300 bg-rose-950/50 border border-rose-800/80 rounded-xl p-3">
+            <div className="max-w-4xl mx-auto text-xs text-rose-300 bg-rose-950/50 border border-rose-800/80 rounded-xl p-3">
               {error}
             </div>
           )}
 
           {messages.length === 0 && (
-            <div className="h-full flex flex-col items-center justify-center text-center space-y-4">
-              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500/20 to-violet-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shadow-lg shadow-indigo-500/10">
-                <Bot className="w-7 h-7" />
-              </div>
-              <div className="space-y-1">
-                <div className="text-base font-semibold text-zinc-100">
-                  {currentAgent
-                    ? tr(`与「${currentAgent.name}」开始对话`, `Start chatting with "${currentAgent.name}"`)
-                    : tr("请选择或先创建一个 Agent", "Select or create an Agent first")}
-                </div>
-                <p className="text-xs max-w-md text-zinc-400 leading-relaxed">
-                  {tr(
-                    "下方可随时临时切换逻辑模型或调整思考深度（Thinking Effort），每条回复均可一键直达 Langfuse 风格链式 Trace 瀑布流。",
-                    "Override models or adjust Thinking Effort anytime below. Jump directly to the Langfuse-style Trace waterfall from any response.",
+            <div className="min-h-full flex flex-col items-center justify-center py-8">
+              <div className="max-w-3xl w-full mx-auto flex flex-col items-center text-center space-y-6">
+                <div className="space-y-3 flex flex-col items-center">
+                  <div className="w-14 h-14 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shadow-sm">
+                    <Bot className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 className="text-lg font-semibold text-zinc-100">
+                      {currentAgent
+                        ? tr(`你好，我是 ${currentAgent.name}`, `Hi, I'm ${currentAgent.name}`)
+                        : tr("请选择或创建一个 Agent", "Select or create an Agent")}
+                    </h2>
+                    <p className="text-xs sm:text-sm max-w-xl text-zinc-400 leading-relaxed">
+                      {currentAgent?.description
+                        ? currentAgent.description
+                        : currentAgent
+                          ? tr(
+                              "告诉我你想处理的任务或问题，我会结合已配置的工具与技能为你提供帮助。",
+                              "Tell me what you'd like to accomplish — I'll combine my configured tools and skills to help.",
+                            )
+                          : tr(
+                              "当前租户下还没有可用 Agent，请先前往左侧 Agent Hub 创建一个 Agent。",
+                              "No agents are available in this tenant yet. Create one in Agent Hub first.",
+                            )}
+                    </p>
+                  </div>
+
+                  {currentAgent && (
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400 font-mono">
+                        {currentAgent.harness_type}
+                      </span>
+                      <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400">
+                        {currentAgent.scope === "global" ? tr("全局共享", "Global") : tr("租户专属", "Tenant")} · v
+                        {currentAgent.latest_version_number}
+                      </span>
+                      <span
+                        className={`text-[11px] px-2.5 py-0.5 rounded-full border ${
+                          runMode === "draft"
+                            ? "bg-amber-500/15 border-amber-500/30 text-amber-300"
+                            : "bg-indigo-500/15 border-indigo-500/30 text-indigo-300"
+                        }`}
+                      >
+                        {runMode === "draft" ? tr("草稿调试模式", "Draft Mode") : tr("线上发布版", "Published")}
+                      </span>
+                    </div>
                   )}
-                </p>
+                </div>
+
+                {currentAgent && (
+                  <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-left">
+                    {starterPrompts.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.title}
+                          type="button"
+                          onClick={() => handlePickStarterPrompt(item.prompt)}
+                          className="group flex items-start gap-3 p-3.5 rounded-2xl bg-zinc-900/75 hover:bg-zinc-900/90 border border-zinc-800/90 hover:border-indigo-500/40 transition text-left"
+                        >
+                          <div className="w-8 h-8 rounded-xl bg-indigo-500/15 border border-indigo-500/25 flex items-center justify-center text-indigo-300 shrink-0 mt-0.5">
+                            <Icon className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0 space-y-1">
+                            <div className="text-xs font-semibold text-zinc-100 group-hover:text-indigo-300 transition">
+                              {item.title}
+                            </div>
+                            <div className="text-[11px] text-zinc-400 line-clamp-2 leading-relaxed">
+                              {item.prompt}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}
 
-          <div className="max-w-3xl mx-auto space-y-6">
+          <div className="max-w-4xl mx-auto space-y-6">
             {messages.map((msg) => {
               const isUser = msg.role === "user";
               const stepsOpen = Boolean(expandedSteps[msg.id]);
@@ -1057,7 +1218,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                     </div>
                   )}
 
-                  <div className={`max-w-[82%] space-y-2 ${isUser ? "items-end" : "items-start"}`}>
+                  <div className={`max-w-[85%] space-y-2 ${isUser ? "items-end" : "items-start"}`}>
                     {!isUser && msg.steps && msg.steps.length > 0 && (() => {
                       const items = summarizeSteps(msg.steps, tr, msg.streaming);
                       const runningStep = items.find((it) => it.status === "running");
@@ -1153,8 +1314,28 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                       </div>
                     )}
 
-                    {!isUser && !msg.streaming && (msg.trace_id || msg.latency_ms) && (
-                      <div className="flex items-center gap-3 px-1 text-[11px] text-zinc-500">
+                    {!isUser && !msg.streaming && (msg.content || msg.trace_id || msg.latency_ms) && (
+                      <div className="flex flex-wrap items-center gap-3 px-1 text-[11px] text-zinc-500">
+                        {msg.content && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyMessage(msg.id, msg.content)}
+                            className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-100 transition"
+                            title={tr("复制完整回复", "Copy response")}
+                          >
+                            {copiedMsgId === msg.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-400">{tr("已复制", "Copied")}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>{tr("复制", "Copy")}</span>
+                              </>
+                            )}
+                          </button>
+                        )}
                         {msg.latency_ms != null && <span className="font-mono">{msg.latency_ms} ms</span>}
                         {msg.usage && (
                           <span className="font-mono">
@@ -1163,6 +1344,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                         )}
                         {msg.trace_id && (
                           <button
+                            type="button"
                             onClick={() => onInspectTrace(msg.trace_id!)}
                             className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300 font-medium"
                           >
@@ -1192,17 +1374,19 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
           <div ref={bottomRef} />
         </div>
 
-        {/* Bottom Composer with Model Override & Thinking Level Pills */}
-        <div className="p-4 border-t border-zinc-800/80 bg-zinc-950/60">
-          <div className="max-w-3xl mx-auto bg-zinc-900/90 border border-zinc-800 focus-within:border-indigo-500/80 rounded-2xl p-2.5 transition shadow-lg">
+        {/* Bottom Floating Composer with Auto-grow, Model Override & Thinking Level Pills */}
+        <div className="px-6 pb-5 pt-2">
+          <div className="max-w-4xl mx-auto bg-zinc-900/95 border border-zinc-800 focus-within:border-indigo-500/70 focus-within:ring-2 focus-within:ring-indigo-500/20 rounded-2xl px-3.5 pt-3 pb-2.5 transition shadow-lg">
             <textarea
+              ref={textareaRef}
               rows={2}
               disabled={Boolean(pendingApproval)}
-              className="w-full bg-transparent px-2 py-1 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none resize-none disabled:opacity-50"
+              style={{ minHeight: "60px", maxHeight: "220px" }}
+              className="w-full bg-transparent px-1 py-0.5 text-sm leading-relaxed text-zinc-100 placeholder-zinc-500 focus:outline-none resize-none overflow-y-auto disabled:opacity-50"
               placeholder={
                 pendingApproval
                   ? tr("请先完成上方工具执行的人工审批后再继续对话...", "Complete the tool approval above before sending a new message...")
-                  : tr("输入消息...（Enter 发送，Shift + Enter 换行）", "Type a message... (Enter to send, Shift + Enter for newline)")
+                  : tr("输入你想问的问题或要执行的任务...（Enter 发送，Shift + Enter 换行）", "Ask anything or describe a task... (Enter to send, Shift + Enter for newline)")
               }
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -1215,13 +1399,13 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
             />
 
             {/* Bottom Controls Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 mt-1 border-t border-zinc-800/80">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 mt-1.5 border-t border-zinc-800/70">
               <div className="flex flex-wrap items-center gap-2">
                 {/* Model Override Pill */}
-                <div className="inline-flex items-center gap-1.5 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-[11px] text-zinc-300">
-                  <Cpu className="w-3.5 h-3.5 text-indigo-400" />
+                <div className="inline-flex items-center gap-1.5 bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1 text-[11px] text-zinc-300">
+                  <Cpu className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                   <select
-                    className="bg-transparent focus:outline-none text-zinc-200 max-w-[160px]"
+                    className="bg-transparent focus:outline-none text-zinc-200 max-w-[200px]"
                     value={modelOverride}
                     onChange={(e) => setModelOverride(e.target.value)}
                     title={tr("临时覆盖本次对话使用的模型", "Override the model for this turn")}
@@ -1257,27 +1441,44 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                 </div>
               </div>
 
-              {sending ? (
-                <button
-                  type="button"
-                  onClick={handleStop}
-                  className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
-                >
-                  <Square className="w-3 h-3 fill-current" /> {tr("停止生成", "Stop")}
-                </button>
-              ) : (
-                <button
-                  disabled={!input.trim() || !selectedAgentId || Boolean(pendingApproval)}
-                  onClick={handleSend}
-                  className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
-                >
-                  <Send className="w-3.5 h-3.5" /> {tr("发送", "Send")}
-                </button>
-              )}
+              <div className="flex items-center gap-2.5">
+                <span className="hidden md:inline text-[11px] text-zinc-500 select-none">
+                  Enter ↵
+                </span>
+                {sending ? (
+                  <button
+                    type="button"
+                    onClick={handleStop}
+                    className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
+                  >
+                    <Square className="w-3 h-3 fill-current" /> {tr("停止生成", "Stop")}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!input.trim() || !selectedAgentId || Boolean(pendingApproval)}
+                    onClick={handleSend}
+                    className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
+                  >
+                    <Send className="w-3.5 h-3.5" /> {tr("发送", "Send")}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
       </div>
+
+      <ConfirmModal
+        open={Boolean(deleteTargetThread)}
+        title={tr("删除历史会话", "Delete Conversation")}
+        description={tr(
+          `确定要删除会话「${deleteTargetThread?.title || "未命名对话"}」吗？删除后聊天记录将无法恢复。`,
+          `Are you sure you want to delete "${deleteTargetThread?.title || "Untitled Chat"}"? This action cannot be undone.`,
+        )}
+        onConfirm={confirmDeleteThread}
+        onCancel={() => setDeleteTargetThread(null)}
+      />
     </div>
   );
 }

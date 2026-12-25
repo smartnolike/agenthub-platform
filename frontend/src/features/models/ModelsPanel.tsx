@@ -44,6 +44,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
   const [pInlineApiKey, setPInlineApiKey] = useState("");
   const [pGcpProject, setPGcpProject] = useState("");
   const [pGcpLocation, setPGcpLocation] = useState("us-central1");
+  const [pProxy, setPProxy] = useState("");
 
   // Model Config form
   const [mScope, setMScope] = useState("tenant");
@@ -101,6 +102,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
     setPInlineApiKey("");
     setPGcpProject("");
     setPGcpLocation("us-central1");
+    setPProxy("");
     setShowProviderModal(true);
   }
 
@@ -114,6 +116,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
     setPInlineApiKey("");
     setPGcpProject(p.extra_config?.project_id || "");
     setPGcpLocation(p.extra_config?.location || "us-central1");
+    setPProxy(p.extra_config?.proxy || "");
     setShowProviderModal(true);
   }
 
@@ -199,7 +202,11 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
         secret_id: resolvedSecretId,
         extra_config:
           pType === "vertex_ai"
-            ? { project_id: pGcpProject.trim(), location: pGcpLocation.trim() || "us-central1" }
+            ? {
+                project_id: pGcpProject.trim(),
+                location: pGcpLocation.trim() || "us-central1",
+                ...(pProxy.trim() ? { proxy: pProxy.trim() } : {}),
+              }
             : {},
       };
 
@@ -223,6 +230,7 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
       setPSecretId("");
       setPInlineApiKey("");
       setPGcpProject("");
+      setPProxy("");
       await loadAll();
     } catch (err: any) {
       setError(err.message);
@@ -376,7 +384,9 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
                 <div className="text-xs text-indigo-300">{p.provider_type}</div>
                 <div className="text-[11px] font-mono text-zinc-400 truncate">
                   {p.provider_type === "vertex_ai"
-                    ? `project: ${p.extra_config?.project_id || "ADC"} · ${p.extra_config?.location || "us-central1"}`
+                    ? `project: ${p.extra_config?.project_id || "ADC"} · ${p.extra_config?.location || "us-central1"}${
+                        p.extra_config?.proxy ? ` · proxy: ${p.extra_config.proxy}` : ""
+                      }`
                     : p.base_url || "Default Official Endpoint"}
                 </div>
                 <div className="pt-2 flex items-center justify-between border-t border-zinc-800/80">
@@ -556,25 +566,38 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
             </div>
           )}
           {pType === "vertex_ai" ? (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-zinc-400 mb-1">GCP Project ID</label>
-                <input
-                  required
-                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
-                  placeholder="my-gcp-project-id"
-                  value={pGcpProject}
-                  onChange={(e) => setPGcpProject(e.target.value)}
-                />
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">GCP Project ID</label>
+                  <input
+                    required
+                    className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                    placeholder="my-gcp-project-id"
+                    value={pGcpProject}
+                    onChange={(e) => setPGcpProject(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Region / Location</label>
+                  <input
+                    required
+                    className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
+                    placeholder={tr("us-central1 或 global", "us-central1 or global")}
+                    value={pGcpLocation}
+                    onChange={(e) => setPGcpLocation(e.target.value)}
+                  />
+                </div>
               </div>
               <div>
-                <label className="block text-xs text-zinc-400 mb-1">Region / Location</label>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  {tr("HTTP Proxy（可选，通过代理访问 Vertex AI）", "HTTP Proxy (Optional, route Vertex AI via proxy)")}
+                </label>
                 <input
-                  required
-                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"
-                  placeholder={tr("us-central1 或 global", "us-central1 or global")}
-                  value={pGcpLocation}
-                  onChange={(e) => setPGcpLocation(e.target.value)}
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono"
+                  placeholder="http://127.0.0.1:7890"
+                  value={pProxy}
+                  onChange={(e) => setPProxy(e.target.value)}
                 />
               </div>
             </div>
@@ -637,7 +660,19 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
                   value={pInlineApiKey}
                   onChange={(e) => setPInlineApiKey(e.target.value)}
                 />
-              ) : (
+              ) : pType === "google_genai" ? (
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                {tr("HTTP Proxy（可选，通过代理访问 Gemini API）", "HTTP Proxy (Optional, route Gemini API via proxy)")}
+              </label>
+              <input
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono"
+                placeholder="http://127.0.0.1:7890"
+                value={pProxy}
+                onChange={(e) => setPProxy(e.target.value)}
+              />
+            </div>
+          ) : (
                 <input
                   type="password"
                   className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm"

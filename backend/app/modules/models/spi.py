@@ -167,6 +167,11 @@ class VertexAIAdapter:
             kwargs["thinking_budget"] = _GEMINI_THINKING_BUDGET[reasoning_effort]
         if creds is not None:
             kwargs["credentials"] = creds
+        proxy = (extra_config or {}).get("proxy")
+        if proxy:
+            client_args = dict(kwargs.get("client_args") or {})
+            client_args.setdefault("proxy", proxy)
+            kwargs["client_args"] = client_args
         return ChatGoogleGenerativeAI(**kwargs)
 
 

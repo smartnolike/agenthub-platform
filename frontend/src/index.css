@@ -170,8 +170,9 @@ html.light .bg-indigo-600\/20 {
   background-color: rgba(79, 70, 229, 0.1) !important;
 }
 
-html.light .bg-indigo-600\/30 {
-  background-color: rgba(79, 70, 229, 0.15) !important;
+html.light .bg-indigo-600\/30,
+html.light .hover\:bg-indigo-500\/25:hover {
+  background-color: rgba(79, 70, 229, 0.16) !important;
 }
 
 html.light .bg-emerald-950\/50,
