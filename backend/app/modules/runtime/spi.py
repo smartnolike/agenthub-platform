@@ -30,6 +30,8 @@ class RunContext(BaseModel):
     inline_skills: list[dict[str, Any]] = []
     progressive_skills: list[dict[str, Any]] = []
     resolved_tools: list[Any] = []
+    knowledge_bindings: list[dict[str, Any]] = []
+    rag_retrievals: list[dict[str, Any]] = []
     sandbox_manager: Any = None
     harness_config: dict[str, Any] = {}
     published_artifacts: list[dict[str, Any]] = []

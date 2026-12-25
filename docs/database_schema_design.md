@@ -1,6 +1,6 @@
 # AgentHub Platform 数据库详细设计（PostgreSQL 16）
 
-> **数据库选型**：PostgreSQL 16（部署使用 `pgvector/pgvector:pg16` 镜像，一期仅使用标准关系表 + `JSONB` + 全文检索，二期接 Memory & RAG 时直接启用 `CREATE EXTENSION vector;` 零迁移成本）。
+> **数据库选型**：PostgreSQL 16（部署使用 `pgvector/pgvector:pg16` 镜像，已通过 Alembic 迁移 `f3a8c1d7e902` 启用 `CREATE EXTENSION IF NOT EXISTS vector;` 支撑企业知识库向量检索；SQLite 单测环境自动降级为 JSON 存储）。
 > **Schema 隔离策略**：
 > * `public`（或 `app`）：存放平台所有核心业务表。
 > * `langgraph_cp`：独立 Schema，专门存放 `deepagents` / LangGraph 的持久化 Checkpointer 表，避免与业务迁移冲突。
@@ -387,10 +387,11 @@ CREATE TABLE agent_versions (
     system_prompt    TEXT NOT NULL DEFAULT '',
     sandbox_policy   JSONB NOT NULL DEFAULT '{}'::jsonb,
     -- 发布时刻的完整绑定快照（确保回滚或追溯历史版本时行为 100% 可复现）
-    skills_snapshot  JSONB NOT NULL DEFAULT '[]'::jsonb, -- [{skill_id, skill_version_id, priority}]
-    tools_snapshot   JSONB NOT NULL DEFAULT '[]'::jsonb, -- [{custom_tool_id, require_approval_override}]
-    mcp_snapshot     JSONB NOT NULL DEFAULT '[]'::jsonb, -- [{mcp_server_id, allowed_tools, approval_required_tools}]
-    changelog        TEXT,
+    skills_snapshot    JSONB NOT NULL DEFAULT '[]'::jsonb, -- [{skill_id, skill_version_id, priority}]
+    tools_snapshot     JSONB NOT NULL DEFAULT '[]'::jsonb, -- [{custom_tool_id, require_approval_override}]
+    mcp_snapshot       JSONB NOT NULL DEFAULT '[]'::jsonb, -- [{mcp_server_id, allowed_tools, approval_required_tools}]
+    knowledge_snapshot JSONB NOT NULL DEFAULT '[]'::jsonb, -- [{kb_id, top_k, retrieval_mode, rerank_model_id, score_threshold}]
+    changelog          TEXT,
     published_by     UUID REFERENCES users(id),
     published_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (agent_id, version_number),
@@ -429,6 +430,92 @@ CREATE TABLE agent_mcp_bindings (
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (agent_id, mcp_server_id)
 );
+
+-- 6. Agent 草稿态 <-> 企业知识库绑定表（支持按库覆盖 top_k、检索模式、Rerank 模型与阈值）
+CREATE TABLE agent_knowledge_bindings (
+    agent_id        UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    kb_id           UUID NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    top_k           INT NOT NULL DEFAULT 5,
+    retrieval_mode  VARCHAR(16) NOT NULL DEFAULT 'hybrid', -- 'hybrid' | 'vector' | 'keyword'
+    rerank_model_id UUID REFERENCES model_configs(id) ON DELETE SET NULL,
+    score_threshold FLOAT NOT NULL DEFAULT 0.0,
+    enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (agent_id, kb_id)
+);
+```
+
+---
+
+## 7.5 域 6.5：企业知识库与向量切片（`knowledge` · pgvector）
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- 1. 知识库主表（支持 global / tenant 双作用域隔离）
+CREATE TABLE knowledge_bases (
+    id                      UUID PRIMARY KEY,
+    scope                   VARCHAR(16) NOT NULL DEFAULT 'tenant' CHECK (scope IN ('global', 'tenant')),
+    tenant_id               UUID REFERENCES tenants(id) ON DELETE CASCADE,
+    slug                    VARCHAR(128) NOT NULL,
+    name                    VARCHAR(128) NOT NULL,
+    description             TEXT,
+    embedding_model_id      UUID REFERENCES model_configs(id) ON DELETE SET NULL,
+    default_rerank_model_id UUID REFERENCES model_configs(id) ON DELETE SET NULL,
+    chunk_size              INT NOT NULL DEFAULT 800,
+    chunk_overlap           INT NOT NULL DEFAULT 120,
+    default_top_k           INT NOT NULL DEFAULT 5,
+    default_retrieval_mode  VARCHAR(16) NOT NULL DEFAULT 'hybrid',
+    default_score_threshold FLOAT NOT NULL DEFAULT 0.0,
+    document_count          INT NOT NULL DEFAULT 0,
+    chunk_count             INT NOT NULL DEFAULT 0,
+    enabled                 BOOLEAN NOT NULL DEFAULT TRUE,
+    created_by              UUID REFERENCES users(id),
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT chk_knowledge_bases_scope CHECK (
+        (scope = 'global' AND tenant_id IS NULL) OR (scope = 'tenant' AND tenant_id IS NOT NULL)
+    )
+);
+
+-- 2. 知识库文档记录表（原件存对象存储，支持随时重新切片与重建向量）
+CREATE TABLE knowledge_documents (
+    id                 UUID PRIMARY KEY,
+    kb_id              UUID NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    tenant_id          UUID REFERENCES tenants(id) ON DELETE CASCADE,
+    filename           VARCHAR(255) NOT NULL,
+    file_type          VARCHAR(32) NOT NULL,               -- 'pdf' | 'docx' | 'xlsx' | 'md' | 'txt'
+    mime_type          VARCHAR(128) NOT NULL DEFAULT 'application/octet-stream',
+    size_bytes         INT NOT NULL DEFAULT 0,
+    storage_uri        TEXT NOT NULL,
+    content_sha256     VARCHAR(64) NOT NULL,
+    status             VARCHAR(24) NOT NULL DEFAULT 'pending', -- 'pending' | 'processing' | 'ready' | 'failed'
+    error_message      TEXT,
+    chunk_count        INT NOT NULL DEFAULT 0,
+    char_count         INT NOT NULL DEFAULT 0,
+    embedding_model_id UUID,
+    metadata           JSONB NOT NULL DEFAULT '{}'::jsonb, -- {pages, sheets, vector_indexed, embedding_dim, embedding_model}
+    created_by         UUID REFERENCES users(id),
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_kb_docs_kb_time ON knowledge_documents (kb_id, created_at);
+
+-- 3. 文档切片与 pgvector 向量表（支持多维度异构模型，按 embedding_dim 过滤防混维）
+CREATE TABLE knowledge_chunks (
+    id             UUID PRIMARY KEY,
+    kb_id          UUID NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    document_id    UUID NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+    chunk_index    INT NOT NULL,
+    content        TEXT NOT NULL,
+    char_count     INT NOT NULL DEFAULT 0,
+    token_estimate INT NOT NULL DEFAULT 0,
+    embedding      vector,                                 -- PostgreSQL pgvector (SQLite 测试降级为 JSON)
+    embedding_dim  INT,
+    metadata       JSONB NOT NULL DEFAULT '{}'::jsonb,     -- {filename, file_type, page, sheet, section, start_char, end_char}
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_kb_chunks_kb_doc_idx ON knowledge_chunks (kb_id, document_id, chunk_index);
 ```
 
 ---

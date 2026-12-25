@@ -17,6 +17,7 @@ from app.core.exceptions import AppError
 from app.core.storage import get_storage
 from app.modules.agents.models import (
     Agent,
+    AgentKnowledgeBinding,
     AgentMcpBinding,
     AgentSkillBinding,
     AgentToolBinding,
@@ -28,6 +29,7 @@ from app.modules.billing.service import (
     release_concurrent_run_slot,
 )
 from app.modules.iam.deps import RequestContext, decrypt_secret, require_role
+from app.modules.knowledge.models import KnowledgeBase
 from app.modules.mcp.client import call_mcp_tool
 from app.modules.mcp.models import McpServer
 from app.modules.models.models import ModelConfig, ModelProvider
@@ -105,6 +107,7 @@ class _ResolvedBundle:
     inline_skills: list[dict[str, Any]]
     progressive_skills: list[dict[str, Any]]
     resolved_tools: list[Any]
+    knowledge_bindings: list[dict[str, Any]]
     mode: str
     reasoning_effort: str
 
@@ -307,6 +310,53 @@ async def _resolve_agent_bundle(
             )
             resolved_tools.append(_McpExecutableTool(spec, srv, sec))
 
+    # Resolve Knowledge Base bindings (from published snapshot or draft bindings)
+    kb_entries = (
+        list(version.knowledge_snapshot or [])
+        if version
+        else [
+            {
+                "kb_id": str(kb_b.kb_id),
+                "top_k": kb_b.top_k,
+                "retrieval_mode": kb_b.retrieval_mode,
+                "rerank_model_id": str(kb_b.rerank_model_id) if kb_b.rerank_model_id else None,
+                "score_threshold": float(kb_b.score_threshold),
+            }
+            for kb_b in (
+                await db.execute(
+                    select(AgentKnowledgeBinding).where(
+                        AgentKnowledgeBinding.agent_id == agent.id,
+                        AgentKnowledgeBinding.enabled.is_(True),
+                    )
+                )
+            ).scalars()
+        ]
+    )
+    knowledge_bindings: list[dict[str, Any]] = []
+    for ke in kb_entries:
+        kb_obj = await db.get(KnowledgeBase, uuid.UUID(ke["kb_id"]))
+        if not kb_obj or not kb_obj.enabled or not _is_visible_to_tenant(kb_obj, ctx.tenant_id):
+            continue
+        knowledge_bindings.append(
+            {
+                "kb_id": str(kb_obj.id),
+                "slug": kb_obj.slug,
+                "name": kb_obj.name,
+                "description": kb_obj.description or "",
+                "chunk_count": kb_obj.chunk_count,
+                "document_count": kb_obj.document_count,
+                "top_k": int(ke.get("top_k") or kb_obj.default_top_k or 5),
+                "retrieval_mode": str(ke.get("retrieval_mode") or kb_obj.default_retrieval_mode or "hybrid"),
+                "rerank_model_id": ke.get("rerank_model_id")
+                or (str(kb_obj.default_rerank_model_id) if kb_obj.default_rerank_model_id else None),
+                "score_threshold": float(
+                    ke["score_threshold"]
+                    if ke.get("score_threshold") is not None
+                    else (kb_obj.default_score_threshold or 0.0)
+                ),
+            }
+        )
+
     return _ResolvedBundle(
         agent=agent,
         version=version,
@@ -318,6 +368,7 @@ async def _resolve_agent_bundle(
         inline_skills=inline_skills,
         progressive_skills=progressive_skills,
         resolved_tools=resolved_tools,
+        knowledge_bindings=knowledge_bindings,
         mode=mode,
         reasoning_effort=reasoning_effort,
     )
@@ -832,6 +883,7 @@ async def stream_agent_run(
         inline_skills=bundle.inline_skills,
         progressive_skills=bundle.progressive_skills,
         resolved_tools=bundle.resolved_tools,
+        knowledge_bindings=bundle.knowledge_bindings,
         sandbox_manager=sandbox_mgr,
         harness_config=bundle.effective_harness_config,
     )
@@ -880,6 +932,7 @@ async def stream_agent_run(
                     "skills.inline_count": len(bundle.inline_skills),
                     "skills.progressive_count": len(bundle.progressive_skills),
                     "tools.count": len(bundle.resolved_tools),
+                    "knowledge.count": len(bundle.knowledge_bindings),
                     "sandbox.enabled": bool(bundle.sandbox_policy.get("enabled")),
                 },
             }
@@ -1175,6 +1228,7 @@ async def resume_agent_run(
         inline_skills=bundle.inline_skills,
         progressive_skills=bundle.progressive_skills,
         resolved_tools=bundle.resolved_tools,
+        knowledge_bindings=bundle.knowledge_bindings,
         sandbox_manager=sandbox_mgr,
         harness_config=bundle.effective_harness_config,
     )

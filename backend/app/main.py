@@ -15,6 +15,7 @@ from app.modules.billing.models import TenantQuota
 from app.modules.billing.router import router as billing_router
 from app.modules.iam.models import Tenant, TenantMembership, User
 from app.modules.iam.router import router as iam_router
+from app.modules.knowledge.router import router as knowledge_router
 from app.modules.mcp.router import router as mcp_router
 from app.modules.models.router import router as models_router
 from app.modules.observability.collector import trace_collector
@@ -78,6 +79,8 @@ async def lifespan(app: FastAPI):
     if settings.app_env == "development":
         engine = get_engine()
         async with engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             await conn.run_sync(Base.metadata.create_all)
         await _bootstrap_initial_data()
 
@@ -118,6 +121,7 @@ def create_app() -> FastAPI:
     app.include_router(iam_router, prefix=api_prefix)
     app.include_router(billing_router, prefix=api_prefix)
     app.include_router(models_router, prefix=api_prefix)
+    app.include_router(knowledge_router, prefix=api_prefix)
     app.include_router(skills_router, prefix=api_prefix)
     app.include_router(tools_router, prefix=api_prefix)
     app.include_router(mcp_router, prefix=api_prefix)

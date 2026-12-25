@@ -264,6 +264,20 @@ def _assemble_system_prompt(ctx: RunContext) -> str:
             "</available_progressive_skills>"
         )
 
+    if ctx.knowledge_bindings:
+        kb_catalog = "\n".join(
+            f"- `{kb['slug']}` ({kb['name']}, {kb.get('chunk_count', 0)} chunks): {kb.get('description') or 'Knowledge base'}"
+            for kb in ctx.knowledge_bindings
+        )
+        parts.append(
+            "<bound_knowledge_bases>\n"
+            "You have access to the following enterprise knowledge bases via the `search_knowledge` tool.\n"
+            "Whenever a user asks questions that may be covered by internal documents, policies, or domain knowledge, "
+            "call `search_knowledge(query, kb_slug=None, top_k=None)` first and cite your sources inline as `[filename #chunk]`:\n"
+            f"{kb_catalog}\n"
+            "</bound_knowledge_bases>"
+        )
+
     if ctx.sandbox_manager is not None:
         parts.append(
             "<sandbox_artifacts_guideline>\n"
@@ -437,6 +451,172 @@ class DeepAgentsHarness:
                 )
             )
 
+        # 2.5 Built-in Knowledge Base RAG retrieval tool (`search_knowledge`)
+        if ctx.knowledge_bindings:
+            async def _search_knowledge(
+                query: str,
+                kb_slug: str | None = None,
+                top_k: int | None = None,
+            ) -> str:
+                from sqlalchemy import or_ as sa_or
+                from sqlalchemy import select as sa_select
+
+                from app.modules.knowledge.models import KnowledgeBase
+                from app.modules.knowledge.retrieval import RetrievalHit, retrieve_from_knowledge_bases
+
+                selected_bindings = list(ctx.knowledge_bindings)
+                if kb_slug:
+                    matched = [b for b in selected_bindings if b["slug"] == kb_slug or b["kb_id"] == kb_slug]
+                    if not matched:
+                        avail = ", ".join(b["slug"] for b in selected_bindings)
+                        return f"Knowledge base '{kb_slug}' is not bound to this agent. Available: {avail}"
+                    selected_bindings = matched
+
+                kb_uuids = [uuid.UUID(b["kb_id"]) for b in selected_bindings]
+                tenant_uuid = uuid.UUID(ctx.tenant_id) if ctx.tenant_id else None
+
+                async with get_session_factory()() as db:
+                    kb_conds = [KnowledgeBase.id.in_(kb_uuids), KnowledgeBase.enabled.is_(True)]
+                    if tenant_uuid is not None:
+                        kb_conds.append(sa_or(KnowledgeBase.scope == "global", KnowledgeBase.tenant_id == tenant_uuid))
+                    else:
+                        kb_conds.append(KnowledgeBase.scope == "global")
+                    kb_rows = (await db.execute(sa_select(KnowledgeBase).where(*kb_conds))).scalars().all()
+                    if not kb_rows:
+                        return "No active bound knowledge bases available."
+
+                    kb_by_id = {str(k.id): k for k in kb_rows}
+
+                    # Group bindings by identical (retrieval_mode, rerank_model_id, score_threshold)
+                    # so each KB strictly honors its own retrieval & rerank configuration.
+                    groups: dict[tuple[str, str | None, float], list[tuple[dict[str, Any], KnowledgeBase]]] = {}
+                    for b in selected_bindings:
+                        kb_obj = kb_by_id.get(b["kb_id"])
+                        if not kb_obj:
+                            continue
+                        g_key = (
+                            str(b.get("retrieval_mode") or "hybrid"),
+                            str(b["rerank_model_id"]) if b.get("rerank_model_id") else None,
+                            float(b.get("score_threshold") or 0.0),
+                        )
+                        groups.setdefault(g_key, []).append((b, kb_obj))
+
+                    merged_by_chunk: dict[str, RetrievalHit] = {}
+                    group_stats_list: list[dict[str, Any]] = []
+                    for (g_mode, g_rr_id, g_thresh), items in groups.items():
+                        g_top_k = max(
+                            1,
+                            min(
+                                20,
+                                int(top_k) if top_k is not None else max(int(b.get("top_k") or 5) for b, _ in items),
+                            ),
+                        )
+                        res = await retrieve_from_knowledge_bases(
+                            db,
+                            kbs=[kb_obj for _, kb_obj in items],
+                            tenant_id=tenant_uuid,
+                            query=query,
+                            top_k=g_top_k,
+                            retrieval_mode=g_mode,
+                            enable_rerank=g_rr_id is not None,
+                            rerank_model_id=uuid.UUID(g_rr_id) if g_rr_id else None,
+                            score_threshold=g_thresh,
+                        )
+                        group_stats_list.append(res.stats)
+                        for h in res.hits:
+                            existing = merged_by_chunk.get(h.chunk_id)
+                            if existing is None or h.score > existing.score:
+                                merged_by_chunk[h.chunk_id] = h
+
+                final_top_k = max(
+                    1,
+                    min(
+                        20,
+                        int(top_k)
+                        if top_k is not None
+                        else max(int(b.get("top_k") or 5) for b in selected_bindings),
+                    ),
+                )
+                final_hits = sorted(merged_by_chunk.values(), key=lambda h: h.score, reverse=True)[:final_top_k]
+
+                if len(group_stats_list) == 1:
+                    agg_stats = dict(group_stats_list[0])
+                else:
+                    eff_modes = list(dict.fromkeys(str(s.get("effective_mode") or "") for s in group_stats_list if s.get("effective_mode")))
+                    rr_models = list(dict.fromkeys(str(s.get("rerank_model")) for s in group_stats_list if s.get("rerank_model")))
+                    fb_reasons = list(dict.fromkeys(str(s.get("fallback_reason")) for s in group_stats_list if s.get("fallback_reason")))
+                    rr_errors = list(dict.fromkeys(str(s.get("rerank_error")) for s in group_stats_list if s.get("rerank_error")))
+                    agg_stats = {
+                        "effective_mode": eff_modes[0] if len(eff_modes) == 1 else "mixed(" + ",".join(eff_modes) + ")",
+                        "vector_candidates": sum(int(s.get("vector_candidates") or 0) for s in group_stats_list),
+                        "keyword_candidates": sum(int(s.get("keyword_candidates") or 0) for s in group_stats_list),
+                        "fused_candidates": sum(int(s.get("fused_candidates") or 0) for s in group_stats_list),
+                        "rerank_applied": any(bool(s.get("rerank_applied")) for s in group_stats_list),
+                        "rerank_model": ", ".join(rr_models) if rr_models else None,
+                        "rerank_fallback": any(bool(s.get("rerank_fallback")) for s in group_stats_list),
+                        "rerank_error": "; ".join(rr_errors) if rr_errors else None,
+                        "fallback_reason": "; ".join(fb_reasons) if fb_reasons else None,
+                        "latency_ms": sum(int(s.get("latency_ms") or 0) for s in group_stats_list),
+                    }
+
+                citations = [
+                    {
+                        "index": i,
+                        "kb_id": h.kb_id,
+                        "kb_name": h.kb_name,
+                        "kb_slug": h.kb_slug,
+                        "document_id": h.document_id,
+                        "filename": h.filename,
+                        "chunk_id": h.chunk_id,
+                        "chunk_index": h.chunk_index,
+                        "score": round(h.score, 4),
+                        "rrf_score": round(h.rrf_score, 4) if h.rrf_score is not None else None,
+                        "rerank_score": round(h.rerank_score, 4) if h.rerank_score is not None else None,
+                        "metadata": h.metadata,
+                    }
+                    for i, h in enumerate(final_hits, start=1)
+                ]
+                ctx.rag_retrievals.append(
+                    {
+                        "query": query,
+                        "kb_slug_arg": kb_slug,
+                        "kb_slugs": [b["slug"] for b in selected_bindings],
+                        "stats": agg_stats,
+                        "citations": citations,
+                        "_consumed": False,
+                    }
+                )
+
+                if not final_hits:
+                    return f"No relevant passages found in knowledge bases for query: '{query}'."
+
+                blocks: list[str] = []
+                for i, h in enumerate(final_hits, start=1):
+                    loc_parts = [f"KB: {h.kb_name}", f"File: {h.filename}", f"Chunk #{h.chunk_index}"]
+                    if h.metadata.get("page"):
+                        loc_parts.append(f"Page {h.metadata['page']}")
+                    if h.metadata.get("sheet"):
+                        loc_parts.append(f"Sheet: {h.metadata['sheet']}")
+                    if h.metadata.get("section"):
+                        loc_parts.append(f"Section: {h.metadata['section']}")
+                    score_str = f"score={h.score:.4f}"
+                    if h.rerank_score is not None:
+                        score_str += f" (rerank={h.rerank_score:.4f})"
+                    blocks.append(f"[{i}] {' | '.join(loc_parts)} | {score_str}\n{h.content}")
+
+                return "\n\n---\n\n".join(blocks)
+
+            lc_tools.append(
+                StructuredTool.from_function(
+                    coroutine=_search_knowledge,
+                    name="search_knowledge",
+                    description=(
+                        "Search the agent's bound enterprise knowledge bases (Hybrid Vector + Keyword + optional Rerank) "
+                        "to retrieve grounded passages with source citations."
+                    ),
+                )
+            )
+
         # 3. Unified ToolResolver tools (http_api, sandbox_script, python_plugin, mcp)
         for tool in ctx.resolved_tools:
             async def _invoke_wrapper(_t=tool, **kwargs: Any) -> Any:
@@ -524,11 +704,12 @@ class DeepAgentsHarness:
                 if attachments
                 else ""
             )
+            kb_note = f"、{len(ctx.knowledge_bindings)} 个知识库" if ctx.knowledge_bindings else ""
             reply = (
                 f"[AgentHub Dry-Run | harness=deepagents | thinking={effort}]\n\n"
                 f"已收到你的消息：「{user_message}」{att_note}\n\n"
                 f"当前 Agent 已挂载 {len(ctx.inline_skills)} 个纯指令 Skill、{len(ctx.progressive_skills)} 个渐进式 Skill、"
-                f"{len(ctx.resolved_tools)} 个工具。前往「模型网关」配置真实 API Key 并在对话框或 Agent 编排中绑定模型即可调用真实 LLM。"
+                f"{len(ctx.resolved_tools)} 个工具{kb_note}。前往「模型网关」配置真实 API Key 并在对话框或 Agent 编排中绑定模型即可调用真实 LLM。"
             )
             await asyncio.sleep(0.04)
             yield AgentEvent(event_type="llm.delta", span_id=llm_span_id, parent_span_id=root_span_id, payload={"delta": reply})
@@ -635,6 +816,7 @@ class DeepAgentsHarness:
             "read_skill_file": {"tool_type": "builtin_skill", "span_type": "skill_load"},
             "sandbox_exec": {"tool_type": "builtin_sandbox", "span_type": "tool_call"},
             "publish_artifact": {"tool_type": "builtin_sandbox", "span_type": "tool_call"},
+            "search_knowledge": {"tool_type": "builtin_knowledge", "span_type": "knowledge_retrieval"},
         }
         for rt in ctx.resolved_tools:
             ttype = getattr(rt.spec, "tool_type", "custom")
@@ -840,6 +1022,40 @@ class DeepAgentsHarness:
                 if out_meta.get("tool.call_id"):
                     tool_attrs["tool.call_id"] = out_meta["tool.call_id"]
 
+                if tool_name == "search_knowledge" and ctx.rag_retrievals:
+                    in_dict = run_info.get("input") if isinstance(run_info.get("input"), dict) else {}
+                    req_query = in_dict.get("query")
+                    req_kb_slug = in_dict.get("kb_slug")
+                    matched_rag = next(
+                        (
+                            r
+                            for r in ctx.rag_retrievals
+                            if not r.get("_consumed")
+                            and r.get("query") == req_query
+                            and r.get("kb_slug_arg") == req_kb_slug
+                        ),
+                        None,
+                    )
+                    if matched_rag is None:
+                        matched_rag = next((r for r in ctx.rag_retrievals if not r.get("_consumed")), ctx.rag_retrievals[-1])
+                    matched_rag["_consumed"] = True
+                    rag_stats = matched_rag.get("stats") or {}
+                    rag_citations = matched_rag.get("citations") or []
+                    tool_attrs["rag.query"] = matched_rag.get("query", "")
+                    tool_attrs["rag.kb_slugs"] = matched_rag.get("kb_slugs") or []
+                    tool_attrs["rag.hits_count"] = len(rag_citations)
+                    tool_attrs["rag.effective_mode"] = rag_stats.get("effective_mode")
+                    tool_attrs["rag.rerank_applied"] = bool(rag_stats.get("rerank_applied"))
+                    if rag_stats.get("rerank_model"):
+                        tool_attrs["rag.rerank_model"] = rag_stats["rerank_model"]
+                    if rag_stats.get("rerank_fallback"):
+                        tool_attrs["rag.rerank_fallback"] = True
+                    if rag_stats.get("fallback_reason"):
+                        tool_attrs["rag.fallback_reason"] = rag_stats["fallback_reason"]
+                    if isinstance(out_payload, dict):
+                        out_payload["citations"] = rag_citations
+                        out_payload["retrieval_stats"] = rag_stats
+
                 yield AgentEvent(
                     event_type="tool.completed",
                     span_id=run_info["span_id"],
@@ -936,6 +1152,7 @@ class DeepAgentsHarness:
                     "skills.inline": [s["slug"] for s in ctx.inline_skills],
                     "skills.progressive": [s["slug"] for s in ctx.progressive_skills],
                     "tools.bound": [t.spec.name for t in ctx.resolved_tools],
+                    "knowledge.bound": [kb["slug"] for kb in ctx.knowledge_bindings],
                     "tools.approval_required": sorted(interrupt_on.keys()) if interrupt_on else [],
                     "sandbox.enabled": ctx.sandbox_manager is not None,
                     "hitl.interrupted": bool(pending_interrupt),

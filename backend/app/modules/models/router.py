@@ -345,6 +345,7 @@ async def delete_model_config(
 
 @router.get("/resolved")
 async def list_resolved_models(
+    capability: str | None = None,
     ctx: RequestContext = Depends(require_role("member")),
     db: AsyncSession = Depends(get_db),
 ):
@@ -365,6 +366,22 @@ async def list_resolved_models(
         if existing is None or cfg.scope == "tenant":
             by_alias[cfg.alias] = cfg
 
+    items = list(by_alias.values())
+    if capability:
+        cap = capability.strip().lower()
+        if cap == "chat":
+            items = [
+                c
+                for c in items
+                if (
+                    not c.capabilities
+                    or "chat" in [str(x).lower() for x in c.capabilities]
+                    or not (set(str(x).lower() for x in c.capabilities) <= {"embedding", "rerank"})
+                )
+            ]
+        else:
+            items = [c for c in items if cap in [str(x).lower() for x in (c.capabilities or [])]]
+
     return {
         "items": [
             {
@@ -381,6 +398,6 @@ async def list_resolved_models(
                 "output_price_per_1m": float(c.output_price_per_1m),
                 "cache_read_price_per_1m": float(c.cache_read_price_per_1m),
             }
-            for c in by_alias.values()
+            for c in items
         ]
     }

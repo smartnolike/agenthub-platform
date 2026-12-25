@@ -70,10 +70,10 @@
 ### 2.3 模型网关（`models`）
 | Method | Endpoint | 说明 | 权限要求 |
 | :--- | :--- | :--- | :--- |
-| `GET/POST/PATCH/DELETE` | `/models/providers` | 模型提供商连接管理（支持 `global` 与 `tenant` 作用域） | `tenant_admin` / `platform_admin` |
+| `GET/POST/PATCH/DELETE` | `/models/providers` | 模型提供商连接管理（支持 `global` / `tenant` 作用域，内置 `openai_compatible` / `rerank_http` / `anthropic` / `google_genai` / `vertex_ai`） | `tenant_admin` / `platform_admin` |
 | `POST` | `/models/providers/{id}/test` | 连通性与凭据健康检查 | `developer`+ |
-| `GET/POST/PATCH/DELETE` | `/models/configs` | 逻辑模型与定价配置（含 `alias`、能力标签、每百万 Token 单价） | `tenant_admin` / `platform_admin` |
-| `GET` | `/models/resolved` | 返回当前租户最终生效的模型目录（已自动合并 Global 与 Tenant 覆盖） | `member`+ |
+| `GET/POST/PATCH/DELETE` | `/models/configs` | 逻辑模型与定价配置（含 `alias`、能力标签 `chat`/`tools`/`vision`/`reasoning`/`embedding`/`rerank`、每百万 Token 单价） | `tenant_admin` / `platform_admin` |
+| `GET` | `/models/resolved?capability=...` | 返回当前租户最终生效的模型目录（已自动合并 Global 与 Tenant 覆盖，支持按 `embedding`/`rerank`/`chat` 过滤） | `member`+ |
 
 ### 2.4 Skill 市场与版本管理（`skills`）
 | Method | Endpoint | 说明 | 权限要求 |
@@ -114,9 +114,23 @@
 | `PUT` | `/agents/{id}/bindings/skills` | 更新草稿态 Skill 绑定列表（可锁定 `pinned_version_id`） | `developer`+ |
 | `PUT` | `/agents/{id}/bindings/tools` | 更新草稿态自定义/内置工具绑定与审批覆盖 | `developer`+ |
 | `PUT` | `/agents/{id}/bindings/mcp` | 更新草稿态 MCP Server 绑定（含 `allowed_tools` 白名单） | `developer`+ |
-| `POST` | `/agents/{id}/publish` | Body: `{ "version_label": "v1.2", "changelog": "..." }`，固化不可变 `agent_versions` 快照并设为当前生效版 | `developer`+ |
-| `GET` | `/agents/{id}/versions` | 查看历史发布版本列表 | `member`+ |
+| `PUT` | `/agents/{id}/bindings/knowledge` | 更新草稿态企业知识库绑定（含 `top_k`、`retrieval_mode`、可选 `rerank_model_id` 与 `score_threshold`） | `developer`+ |
+| `POST` | `/agents/{id}/publish` | Body: `{ "version_label": "v1.2", "changelog": "..." }`，固化不可变 `agent_versions` 快照（含 `knowledge_snapshot`）并设为当前生效版 | `developer`+ |
+| `GET` | `/agents/{id}/versions` | 查看历史发布版本列表（含 `skills_count` / `tools_count` / `mcp_count` / `knowledge_count`） | `member`+ |
 | `POST` | `/agents/{id}/rollback` | Body: `{ "version_id": "..." }`，一键切换 `published_version_id` | `developer`+ |
+
+### 2.6.1 企业知识库（`knowledge` · RAG + Rerank）
+| Method | Endpoint | 说明 | 权限要求 |
+| :--- | :--- | :--- | :--- |
+| `GET/POST` | `/knowledge-bases` (`?q=...&scope=...`) | 知识库列表（合并 `global` + 当前租户）/ 创建知识库（支持绑定可选 Embedding 与默认 Rerank 模型、切片参数） | `member`+ / `developer`+ (`global` 仅 `platform_admin`) |
+| `GET/PATCH/DELETE` | `/knowledge-bases/{kb_id}` | 知识库详情（含已绑定 Agents）/ 修改配置 / 软停用删除 | `member`+ / `developer`+ (`global` 仅 `platform_admin`) |
+| `GET` | `/knowledge-bases/{kb_id}/documents` | 列出知识库下的全部文档及解析/向量化状态（`ready` / `failed`） | `member`+ |
+| `POST` | `/knowledge-bases/{kb_id}/documents/upload` | 上传文档（`multipart/form-data`，支持 PDF/DOCX/XLSX/MD/TXT ≤ 25 MB），归档原件、切片、可选向量化并更新计数 | `developer`+ (`global` 仅 `platform_admin`) |
+| `POST` | `/knowledge-bases/{kb_id}/documents/{doc_id}/reindex` | 使用当前知识库切片与 Embedding 配置重新解析并重建该文档索引 | `developer`+ (`global` 仅 `platform_admin`) |
+| `POST` | `/knowledge-bases/{kb_id}/reindex` | 重建知识库内全部文档的切片与向量索引 | `developer`+ (`global` 仅 `platform_admin`) |
+| `DELETE` | `/knowledge-bases/{kb_id}/documents/{doc_id}` | 删除文档及其全部切片与向量并同步更新知识库计数 | `developer`+ (`global` 仅 `platform_admin`) |
+| `GET` | `/knowledge-bases/{kb_id}/documents/{doc_id}/chunks?offset=0&limit=50&q=...` | 切片预览器（Chunk Inspector）：分页查看切片正文、Token 估算、向量维度与结构化元数据 | `member`+ |
+| `POST` | `/knowledge-bases/{kb_id}/hit-test` | 召回测试：执行三段式检索（Hybrid RRF → 可选 Rerank → 阈值过滤 & Top-K），返回每条命中的 `score`/`vector_score`/`keyword_score`/`rrf_score`/`rerank_score` 与降级诊断统计 | `member`+ |
 
 ### 2.7 运行时会话与 SSE 流式执行（`runtime`）
 | Method | Endpoint | 说明 |
@@ -220,6 +234,7 @@ class RunContext(BaseModel):
     inline_skills: list[dict[str, Any]]
     progressive_skills: list[dict[str, Any]]  # 元数据 + 对象存储句柄
     resolved_tools: list["ExecutableTool"]    # 经 ToolResolver 统一封装的全部工具
+    knowledge_bindings: list[dict[str, Any]]  # 已绑定知识库与召回/重排参数（自动暴露 search_knowledge 工具）
     sandbox_manager: "ThreadSandboxAccessor | None"  # 懒加载沙箱访问器
 
 class AgentHarness(Protocol):
@@ -313,7 +328,7 @@ class ExecutableTool(Protocol):
 from typing import Any, Protocol
 
 class ModelProviderAdapter(Protocol):
-    provider_type: str  # openai_compatible | anthropic | google_genai | vertex_ai | azure_openai | ollama
+    provider_type: str  # openai_compatible | rerank_http | anthropic | google_genai | vertex_ai
 
     async def health_check(self, base_url: str | None, secret: dict[str, Any], extra_config: dict[str, Any]) -> bool: ...
 
@@ -325,7 +340,34 @@ class ModelProviderAdapter(Protocol):
         default_params: dict[str, Any],
         extra_headers: dict[str, str],
         extra_config: dict[str, Any],
+        reasoning_effort: str | None = None,
     ) -> Any: ...  # 返回 LangChain BaseChatModel，供 DeepAgents / LangGraph 直接使用
+
+    async def embed(
+        self,
+        texts: list[str],
+        model_id: str,
+        base_url: str | None,
+        secret: dict[str, Any],
+        default_params: dict[str, Any],
+        extra_headers: dict[str, str],
+        extra_config: dict[str, Any],
+        task_type: str | None = None,
+    ) -> list[list[float]]: ...
+
+    async def rerank(
+        self,
+        query: str,
+        documents: list[str],
+        model_id: str,
+        base_url: str | None,
+        secret: dict[str, Any],
+        default_params: dict[str, Any],
+        extra_headers: dict[str, str],
+        extra_config: dict[str, Any],
+        top_n: int | None = None,
+        timeout_s: float = 15.0,
+    ) -> list[dict[str, Any]]: ...  # 兼容标准 /rerank HTTP 与 GCP Vertex AI Ranking API
 ```
 
 ---

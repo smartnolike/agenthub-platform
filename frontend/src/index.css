@@ -211,12 +211,21 @@ html.light .bg-rose-500\/15 {
 }
 
 html.light .bg-violet-600\/30,
-html.light .bg-violet-500\/15 {
+html.light .bg-violet-500\/20,
+html.light .bg-violet-500\/15,
+html.light .bg-violet-500\/10 {
   background-color: rgba(124, 58, 237, 0.12) !important;
 }
 
-html.light .bg-sky-500\/15 {
-  background-color: rgba(14, 165, 233, 0.12) !important;
+html.light .bg-sky-500\/20,
+html.light .bg-sky-500\/15,
+html.light .bg-sky-500\/10 {
+  background-color: rgba(14, 165, 233, 0.13) !important;
+}
+
+html.light .bg-blue-500\/15,
+html.light .bg-blue-500\/10 {
+  background-color: rgba(37, 99, 235, 0.12) !important;
 }
 
 html.light .bg-orange-500\/15 {
@@ -325,9 +334,16 @@ html.light .text-violet-400\/70 {
   color: #7c3aed !important;
 }
 
+html.light .text-sky-200,
 html.light .text-sky-300,
 html.light .text-sky-400 {
   color: #0284c7 !important;
+}
+
+html.light .text-blue-200,
+html.light .text-blue-300,
+html.light .text-blue-400 {
+  color: #2563eb !important;
 }
 
 html.light .text-orange-300,
@@ -364,6 +380,10 @@ html.light .hover\:bg-rose-600:hover {
 
 html.light .bg-indigo-600,
 html.light .bg-indigo-600 *,
+html.light .bg-sky-600,
+html.light .bg-sky-600 *,
+html.light .bg-violet-600,
+html.light .bg-violet-600 *,
 html.light .hover\:bg-indigo-600:hover,
 html.light .hover\:bg-indigo-600:hover *,
 html.light .bg-emerald-600,

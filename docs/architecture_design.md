@@ -125,9 +125,9 @@ flowchart TD
 避免业务代码直接耦合具体 LLM SDK，所有模型调用通过内部 `ModelGateway` 统一解析。
 
 * **两层抽象**：
-  1. **`ModelProvider`（提供商连接）**：已内置 `openai_compatible`、`anthropic`、`google_genai`、`vertex_ai`（支持 GKE Workload Identity ADC 免密、Service Account JSON 与可选 `extra_config.proxy` 正向代理）四大适配器，通过注册 `ProviderAdapter` 插件类可扩展新提供商。
-  2. **`ModelConfig`（逻辑模型）**：绑定某个 Provider 下的具体模型 ID（如 `claude-sonnet-4-6`、`gpt-5`、`gemini-2.5-pro`），配置上下文窗口、能力标签（`tools`、`vision`、`reasoning`）、默认参数以及**输入/输出 Token 单价**。
-* **与 Harness 对接**：`ModelGateway.resolve_chat_model(tenant_id, model_id)` 根据目标 Harness 类型返回适配好的客户端实例（例如给 `deepagents` 返回 LangChain `BaseChatModel`，并挂载统一的 Token/成本回调拦截器）。
+  1. **`ModelProvider`（提供商连接）**：已内置 `openai_compatible`、`rerank_http`（标准 `/rerank` HTTP 协议，兼容 Cohere / Jina / SiliconFlow / vLLM / Xinference / TEI）、`anthropic`、`google_genai`、`vertex_ai`（支持 GKE Workload Identity ADC 免密、Service Account JSON、可选 `extra_config.proxy` 正向代理，以及 **Vertex AI Embeddings 与 Discovery Engine Ranking API**）五大适配器，通过注册 `ProviderAdapter` 插件类可扩展新提供商。
+  2. **`ModelConfig`（逻辑模型）**：绑定某个 Provider 下的具体模型 ID（如 `claude-sonnet-4-6`、`gpt-5`、`gemini-2.5-pro`、`text-embedding-3-small`、`BAAI/bge-reranker-v2-m3`、`semantic-ranker-default@latest`），配置上下文窗口、能力标签（`chat`、`tools`、`vision`、`reasoning`、`embedding`、`rerank`）、默认参数以及**输入/输出 Token 单价**。支持 `GET /models/resolved?capability=embedding|rerank|chat` 按能力筛选。
+* **与 Harness / RAG 对接**：`ModelGateway` 根据能力分别向执行面提供 LangChain `BaseChatModel`、批量向量化 `embed_texts_with_model()` 与重排 `rerank_documents_with_model()`，均统一复用 Vault 信封加密凭据、SSRF 出网护栏与租户级 ADC 防越权校验。
 
 ---
 
@@ -171,7 +171,24 @@ flowchart TD
 * **默认强租户隔离（`scope = "tenant"`）**：绝大多数业务 Agent 归属于具体 `tenant_id`，绑定该租户的私有 Skill、自定义 Tool、MCP 与配额策略，其他租户完全不可见。
 * **全局共享与模板机制（`scope = "global"` / `is_template`）**：平台管理员可发布通用官方 Agent（如“企业研发助手”、“通用数据分析师”）。租户可以：
   1. **直接调用全局 Agent**：运行产生的 Token 费用与 Trace **依然归属并计入调用方租户**；
-  2. **一键克隆（Fork）为本租户私有 Agent**：复制配置到自己租户下，再追加专属 Skill 或自定义 Tool。
+  2. **一键克隆（Fork）为本租户私有 Agent**：复制配置（含 Skills / Tools / MCP / Knowledge Bases 绑定）到自己租户下，再追加专属资产。
+
+### 3.5.1 企业知识库与三段式混合检索（Knowledge Base · RAG + Rerank）
+
+平台原生内置多租户企业知识库（`modules/knowledge`），与 `AgentHub`、`ModelGateway`、`Observability` 深度打通：
+
+* **多租户与作用域隔离**：知识库支持 `scope: "global" | "tenant"`（与 Agent/Skill/MCP 遵循完全一致的 RBAC 与全局写保护红线；`global` 知识库仅允许 `platform_admin` 增删改与上传重建索引，普通租户只读可见并可绑定到本租户 Agent）。
+* **文档入库与切片管线（Ingestion Pipeline）**：
+  * 支持 **PDF、DOCX、XLSX、Markdown（`.md`）、TXT**（单文件上限 25 MB），原始文件归档至对象存储（支持随时单文档/全库 Reindex）。
+  * 结构感知递归切片器按标题、段落、换行、中英文句末边界切分并保留可配置 `chunk_size` / `chunk_overlap`，自动记录 `page` / `sheet` / `section` 元数据。
+  * 向量列采用自适应 `VectorType`（PostgreSQL 启用 `pgvector` 无固定维度 `vector` 类型并记录 `embedding_dim` 防混维报错；SQLite 单测环境无缝降级为 JSON 存储 + Python 余弦计算）；未绑定 Embedding 模型时仍可完成切片并直接提供关键词检索。
+* **三段式检索管线（Three-Stage Retrieval）**：
+  1. **Stage 1 · 混合召回（Hybrid RRF）**：同时执行向量语义召回（按 KB 分组批量 Embedding，防重复调用）与中英双语 BM25 关键词召回（英文词元 + CJK 二元组与精确短语加权），使用 RRF（$k=60$）融合；若未配置 Embedding 模型或向量服务异常，自动无感降级为关键词检索并回传 `fallback_reason`。
+  2. **Stage 2 · 可选 Cross-Encoder 重排（Rerank）**：复用 Model Gateway 调用标准 `/rerank` HTTP 协议（Cohere / Jina / SiliconFlow / vLLM / Xinference / TEI）或 **GCP Vertex AI Discovery Engine Ranking API**；若重排超时或报错，自动无感降级回 Stage 1 RRF 排序（标记 `rerank_fallback: true`），绝不中断问答。
+  3. **Stage 3 · 阈值过滤与 Top-K 截断**：按 `score_threshold` 过滤低相关性切片并截断至 `top_k`。
+* **Agentic RAG 运行时集成与可观测**：
+  * Agent 可在编排中绑定多个知识库并按库配置 `top_k`、`retrieval_mode`、可选 `rerank_model_id` 与 `score_threshold`，发布时固化进 `agent_versions.knowledge_snapshot`。
+  * `DeepAgentsHarness` 自动向 System Prompt 注入 `<bound_knowledge_bases>` 目录，并暴露内置 `search_knowledge(query, kb_slug=None, top_k=None)` 工具；调用结果携带结构化引用来源（`filename`、`chunk_index`、`page`/`sheet`/`section`、RRF 与 Rerank 分数）并自动记录专属 **`knowledge_retrieval`（RAG）** Trace Span。
 
 ---
 
@@ -255,7 +272,7 @@ sequenceDiagram
 
 * **数据结构对齐 OTel GenAI 规范**：
   * **`Trace`**：对应一次完整的 Agent Run（记录 `tenant_id`、`agent_id`、`thread_id`、总耗时、总 Token、总费用、最终状态、`harness_name`）。
-  * **`Span`**：树形结构（通过 `parent_span_id` 关联），`span_type` 分为：`agent_loop`、`llm_generation`、`tool_call`、`mcp_call`、`skill_load`、`sandbox_exec`、`subagent`。
+  * **`Span`**：树形结构（通过 `parent_span_id` 关联），`span_type` 分为：`agent_loop`、`llm_generation`、`tool_call`、`mcp_call`、`skill_load`、`knowledge_retrieval`、`human_approval`、`sandbox_exec`、`subagent`。
 * **前端 Trace 查看器能力**：
   * 左侧 **Loop 执行树 + 时间轴瀑布流（Waterfall）**，清晰展示多轮思考、Subagent 嵌套、Skill 按需加载与 MCP 调用的先后与耗时。
   * 右侧 **详情面板**：Formatted Prompt / Messages、Tool 入参出参 JSON Diff、Token 分布、单步费用、错误堆栈。
@@ -339,7 +356,8 @@ agenthub-platform/
 │   │   ├── modules/                    # 【模块化单体核心业务域】
 │   │   │   ├── iam/                    # 租户、用户、RBAC、API Key
 │   │   │   ├── billing/                # 配额策略、Redis实时熔断、账单流水
-│   │   │   ├── models/                 # Model Gateway & Provider Adapters
+│   │   │   ├── models/                 # Model Gateway & Provider Adapters (Chat / Embedding / Rerank)
+│   │   │   ├── knowledge/              # 企业知识库 (PDF/DOCX/XLSX/MD/TXT 切片、pgvector 混合检索 + Rerank)
 │   │   │   ├── skills/                 # Skill 市场、双形态解析、GitHub Importer
 │   │   │   ├── tools/                  # 统一 Tool Registry (内置 / HTTP API / 自定义脚本 / 插件)
 │   │   │   ├── mcp/                    # MCP Server 管理、Streamable HTTP/SSE 客户端
@@ -358,11 +376,12 @@ agenthub-platform/
 │   │   ├── features/
 │   │   │   ├── dashboard/              # 租户监控大盘 (KPI / 每日趋势柱图 / Top Agents / 模型分布 / 沙箱状态 / 实时 Trace 动态)
 │   │   │   ├── chat/                   # 沉浸式对话工作台 (Markdown/GFM/代码复制 / 停止生成 / 文件与图片附件上传·拖拽·粘贴截图 / HITL 审批卡片 / 沙箱产物卡片与预览下载)
-│   │   │   ├── agents/                 # Agent Hub、全宽只读详情页（展开全部生效 Tools 与 HITL 标识，MCP >3 自动折叠）、双 Tab 编排、模板 Fork 与版本发布/回滚
+│   │   │   ├── agents/                 # Agent Hub、全宽只读详情页（展开全部生效 Tools / Knowledge Bases 与 HITL 标识）、双 Tab 编排、模板 Fork 与版本发布/回滚
+│   │   │   ├── knowledge/              # 独立知识库工作台 (KB CRUD / 多格式文档上传与重索引 / 左右分栏 Chunk Inspector 切片预览 / Hit Testing 召回与 Rerank 对比)
 │   │   │   ├── skills/                 # Skill 市场 (纯指令 / 压缩包上传 / GitHub 单目录导入与 Monorepo 批量同步 / 类 GitHub 文件树预览 / 版本回滚)
 │   │   │   ├── mcp/                    # 独立 MCP Hub (Streamable HTTP/SSE 注册/编辑/搜索过滤 / 工具目录与结构化入参 Schema 详情页 / 绑定审计)
 │   │   │   ├── tools/                  # 独立自定义 Tools (HTTP API / 沙盒脚本创建编辑 / 在线试运行 / 默认 HITL 开关)
-│   │   │   ├── models/                 # 模型网关 (含 Vertex AI / OpenAI / Anthropic / Gemini)、编辑、连通测试与 Vault 凭据
+│   │   │   ├── models/                 # 模型网关 (双 Tab：逻辑模型目录与提供商连接 / Chat·Embedding 含自定义维度 Dimensions·Rerank 分类筛选与联动配置 / 连通测试与 Vault 凭据)
 │   │   │   ├── traces/                 # Langfuse 风格三栏链式瀑布流 Trace、格式化 Inspector、APPROVAL 节点与版本对比 (v1 vs v2)
 │   │   │   ├── billing/                # 租户配额策略编辑、预算进度条、按模型/Agent 成本分账与账单流水
 │   │   │   ├── vault/                  # 独立凭据保险箱 (按用途分类筛选 / 引用计数 / 原地密钥轮换)

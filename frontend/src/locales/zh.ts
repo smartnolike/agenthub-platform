@@ -18,6 +18,7 @@ export const zh = {
   "nav.dashboard": "监控大盘",
   "nav.chat": "对话工作台",
   "nav.agents": "Agent Hub",
+  "nav.knowledge": "知识库",
   "nav.skills": "Skill 市场",
   "nav.mcp": "MCP Hub",
   "nav.tools": "自定义 Tools",

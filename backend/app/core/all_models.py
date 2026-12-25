@@ -2,6 +2,7 @@
 
 from app.modules.agents.models import (  # noqa: F401
     Agent,
+    AgentKnowledgeBinding,
     AgentMcpBinding,
     AgentSkillBinding,
     AgentToolBinding,
@@ -19,6 +20,11 @@ from app.modules.iam.models import (  # noqa: F401
     Tenant,
     TenantMembership,
     User,
+)
+from app.modules.knowledge.models import (  # noqa: F401
+    KnowledgeBase,
+    KnowledgeChunk,
+    KnowledgeDocument,
 )
 from app.modules.mcp.models import McpServer  # noqa: F401
 from app.modules.models.models import ModelConfig, ModelProvider  # noqa: F401

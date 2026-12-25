@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  BookOpen,
   Brain,
   CheckCircle2,
   ChevronDown,
@@ -92,6 +93,12 @@ const SPAN_STYLE: Record<string, { bar: string; badge: string; icon: React.React
     badge: "bg-amber-500/20 text-amber-300 border-amber-500/40",
     icon: <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />,
     label: "APPROVAL",
+  },
+  knowledge_retrieval: {
+    bar: "bg-sky-500/85",
+    badge: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+    icon: <BookOpen className="w-3.5 h-3.5 text-sky-400" />,
+    label: "RAG",
   },
 };
 

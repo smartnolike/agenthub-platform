@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  BookOpen,
   Bot,
   Box,
   ChevronsUpDown,
@@ -24,6 +25,7 @@ import { BillingPanel } from "./features/billing/BillingPanel";
 import { ChatPanel } from "./features/chat/ChatPanel";
 import { DashboardPanel } from "./features/dashboard/DashboardPanel";
 import { IamPanel } from "./features/iam/IamPanel";
+import { KnowledgePanel } from "./features/knowledge/KnowledgePanel";
 import { McpPanel } from "./features/mcp/McpPanel";
 import { ModelsPanel } from "./features/models/ModelsPanel";
 import { SkillsPanel } from "./features/skills/SkillsPanel";
@@ -43,7 +45,7 @@ import {
 import { LanguageSwitcher, useI18n } from "./lib/i18n";
 import { ThemeMode, ThemeSwitcher, useTheme } from "./lib/theme";
 
-type Tab = "dashboard" | "chat" | "agents" | "skills" | "mcp" | "tools" | "models" | "traces" | "billing" | "vault" | "iam";
+type Tab = "dashboard" | "chat" | "agents" | "knowledge" | "skills" | "mcp" | "tools" | "models" | "traces" | "billing" | "vault" | "iam";
 
 export default function App() {
   const { t, tr, lang, setLang } = useI18n();
@@ -245,6 +247,7 @@ export default function App() {
       title: t("nav.group.orchestration"),
       items: [
         { id: "agents", label: t("nav.agents"), icon: <Bot className="w-4 h-4" /> },
+        { id: "knowledge", label: t("nav.knowledge"), icon: <BookOpen className="w-4 h-4" /> },
         { id: "skills", label: t("nav.skills"), icon: <Sparkles className="w-4 h-4" /> },
         { id: "mcp", label: t("nav.mcp"), icon: <Server className="w-4 h-4" /> },
         { id: "tools", label: t("nav.tools"), icon: <Wrench className="w-4 h-4" /> },
@@ -518,6 +521,7 @@ export default function App() {
                 }}
               />
             )}
+            {tab === "knowledge" && <KnowledgePanel key={`kb-${tenantId}`} tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
             {tab === "skills" && <SkillsPanel key={`skills-${tenantId}`} tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
             {tab === "mcp" && <McpPanel key={`mcp-${tenantId}`} tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}
             {tab === "tools" && <ToolsPanel key={`tools-${tenantId}`} tenantId={tenantId} isPlatformAdmin={Boolean(me?.is_platform_admin)} />}

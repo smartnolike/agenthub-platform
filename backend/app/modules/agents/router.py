@@ -9,12 +9,14 @@ from app.core.database import get_db
 from app.core.exceptions import AppError
 from app.modules.agents.models import (
     Agent,
+    AgentKnowledgeBinding,
     AgentMcpBinding,
     AgentSkillBinding,
     AgentToolBinding,
     AgentVersion,
 )
 from app.modules.iam.deps import RequestContext, require_role, resolve_scope_and_tenant
+from app.modules.knowledge.models import KnowledgeBase
 from app.modules.mcp.models import McpServer
 from app.modules.models.models import ModelConfig
 from app.modules.skills.models import Skill
@@ -63,6 +65,15 @@ class McpBindingItem(BaseModel):
     mcp_server_id: uuid.UUID
     allowed_tools: list[str] | None = None
     approval_required_tools: list[str] = Field(default_factory=list)
+    enabled: bool = True
+
+
+class KnowledgeBindingItem(BaseModel):
+    kb_id: uuid.UUID
+    top_k: int = Field(default=5, ge=1, le=50)
+    retrieval_mode: str = Field(default="hybrid", pattern="^(hybrid|vector|keyword)$")
+    rerank_model_id: uuid.UUID | None = None
+    score_threshold: float = Field(default=0.0, ge=0.0, le=1.0)
     enabled: bool = True
 
 
@@ -192,6 +203,9 @@ async def get_agent_detail(
     m_rows = (
         await db.execute(select(AgentMcpBinding).where(AgentMcpBinding.agent_id == agent.id))
     ).scalars().all()
+    k_rows = (
+        await db.execute(select(AgentKnowledgeBinding).where(AgentKnowledgeBinding.agent_id == agent.id))
+    ).scalars().all()
 
     return {
         "id": str(agent.id),
@@ -233,6 +247,17 @@ async def get_agent_detail(
                 "enabled": x.enabled,
             }
             for x in m_rows
+        ],
+        "knowledge_bindings": [
+            {
+                "kb_id": str(x.kb_id),
+                "top_k": x.top_k,
+                "retrieval_mode": x.retrieval_mode,
+                "rerank_model_id": str(x.rerank_model_id) if x.rerank_model_id else None,
+                "score_threshold": float(x.score_threshold),
+                "enabled": x.enabled,
+            }
+            for x in k_rows
         ],
     }
 
@@ -328,6 +353,24 @@ async def fork_agent(
                 enabled=mb.enabled,
             )
         )
+    for kb in (
+        await db.execute(
+            select(AgentKnowledgeBinding).where(
+                AgentKnowledgeBinding.agent_id == src.id, AgentKnowledgeBinding.enabled.is_(True)
+            )
+        )
+    ).scalars():
+        db.add(
+            AgentKnowledgeBinding(
+                agent_id=forked.id,
+                kb_id=kb.kb_id,
+                top_k=kb.top_k,
+                retrieval_mode=kb.retrieval_mode,
+                rerank_model_id=kb.rerank_model_id,
+                score_threshold=kb.score_threshold,
+                enabled=kb.enabled,
+            )
+        )
 
     await db.commit()
     return {"id": str(forked.id), "slug": forked.slug, "forked_from_agent_id": str(src.id)}
@@ -387,6 +430,29 @@ async def set_mcp_bindings(
     return {"count": len(items)}
 
 
+@router.put("/{agent_id}/bindings/knowledge")
+async def set_knowledge_bindings(
+    agent_id: uuid.UUID,
+    items: list[KnowledgeBindingItem],
+    ctx: RequestContext = Depends(require_role("developer")),
+    db: AsyncSession = Depends(get_db),
+):
+    agent = await _get_writable_agent(db, agent_id, ctx)
+    for item in items:
+        kb = await db.get(KnowledgeBase, item.kb_id)
+        _assert_resource_bindable(kb, label="KnowledgeBase", target_scope=agent.scope, target_tenant_id=agent.tenant_id)
+        if item.rerank_model_id:
+            m_cfg = await db.get(ModelConfig, item.rerank_model_id)
+            _assert_resource_bindable(
+                m_cfg, label="Rerank ModelConfig", target_scope=agent.scope, target_tenant_id=agent.tenant_id
+            )
+    await db.execute(delete(AgentKnowledgeBinding).where(AgentKnowledgeBinding.agent_id == agent.id))
+    for item in items:
+        db.add(AgentKnowledgeBinding(agent_id=agent.id, **item.model_dump()))
+    await db.commit()
+    return {"count": len(items)}
+
+
 @router.post("/{agent_id}/publish", status_code=201)
 async def publish_agent(
     agent_id: uuid.UUID,
@@ -430,6 +496,24 @@ async def publish_agent(
         for mb in m_rows
     ]
 
+    k_rows = (
+        await db.execute(
+            select(AgentKnowledgeBinding).where(
+                AgentKnowledgeBinding.agent_id == agent.id, AgentKnowledgeBinding.enabled.is_(True)
+            )
+        )
+    ).scalars().all()
+    knowledge_snapshot = [
+        {
+            "kb_id": str(kb.kb_id),
+            "top_k": kb.top_k,
+            "retrieval_mode": kb.retrieval_mode,
+            "rerank_model_id": str(kb.rerank_model_id) if kb.rerank_model_id else None,
+            "score_threshold": float(kb.score_threshold),
+        }
+        for kb in k_rows
+    ]
+
     ver = AgentVersion(
         agent_id=agent.id,
         version_number=next_num,
@@ -443,6 +527,7 @@ async def publish_agent(
         skills_snapshot=skills_snapshot,
         tools_snapshot=tools_snapshot,
         mcp_snapshot=mcp_snapshot,
+        knowledge_snapshot=knowledge_snapshot,
         changelog=body.changelog,
         published_by=ctx.user_id,
     )
@@ -484,6 +569,7 @@ async def list_agent_versions(
                 "skills_count": len(v.skills_snapshot),
                 "tools_count": len(v.tools_snapshot),
                 "mcp_count": len(v.mcp_snapshot),
+                "knowledge_count": len(v.knowledge_snapshot or []),
             }
             for v in res.scalars()
         ],

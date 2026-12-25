@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, CheckConstraint, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, JSONType, TZDateTime, new_uuid, utcnow
@@ -58,6 +58,7 @@ class AgentVersion(Base):
     skills_snapshot: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     tools_snapshot: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     mcp_snapshot: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    knowledge_snapshot: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     changelog: Mapped[str | None] = mapped_column(Text, nullable=True)
     published_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("users.id"), nullable=True)
     published_at: Mapped[datetime] = mapped_column(TZDateTime, nullable=False, default=utcnow)
@@ -91,5 +92,20 @@ class AgentMcpBinding(Base):
     mcp_server_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("mcp_servers.id", ondelete="CASCADE"), primary_key=True)
     allowed_tools: Mapped[list | None] = mapped_column(JSONType, nullable=True)
     approval_required_tools: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, nullable=False, default=utcnow)
+
+
+class AgentKnowledgeBinding(Base):
+    __tablename__ = "agent_knowledge_bindings"
+
+    agent_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    kb_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("knowledge_bases.id", ondelete="CASCADE"), primary_key=True)
+    top_k: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    retrieval_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="hybrid")
+    rerank_model_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("model_configs.id", ondelete="SET NULL"), nullable=True
+    )
+    score_threshold: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(TZDateTime, nullable=False, default=utcnow)

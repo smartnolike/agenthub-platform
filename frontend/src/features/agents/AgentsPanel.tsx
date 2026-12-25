@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   ArrowLeft,
+  BookOpen,
   Bot,
   Box,
   Check,
@@ -184,6 +185,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
   const [skills, setSkills] = useState<any[]>([]);
   const [tools, setTools] = useState<any[]>([]);
   const [mcps, setMcps] = useState<any[]>([]);
+  const [knowledgeBases, setKnowledgeBases] = useState<any[]>([]);
   const [search, setSearch] = useState("");
   const [scopeFilter, setScopeFilter] = useState<"" | "tenant" | "global">("");
   const [error, setError] = useState("");
@@ -220,9 +222,13 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
   const [mcpConfigs, setMcpConfigs] = useState<
     Record<string, { allowed_tools: string[] | null; approval_required_tools: string[] }>
   >({});
+  const [kbConfigs, setKbConfigs] = useState<
+    Record<string, { top_k: number; retrieval_mode: string; rerank_model_id: string | null; score_threshold: number }>
+  >({});
   const [bindSkillQuery, setBindSkillQuery] = useState("");
   const [bindToolQuery, setBindToolQuery] = useState("");
   const [bindMcpQuery, setBindMcpQuery] = useState("");
+  const [bindKbQuery, setBindKbQuery] = useState("");
   const [savingConfig, setSavingConfig] = useState(false);
 
   // Versions & Publish Modal
@@ -245,18 +251,20 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
   async function loadAll() {
     setError("");
     try {
-      const [aRes, mRes, sRes, tRes, mcpRes] = await Promise.all([
+      const [aRes, mRes, sRes, tRes, mcpRes, kbRes] = await Promise.all([
         apiFetch("/agents"),
         apiFetch("/models/resolved"),
         apiFetch("/skills"),
         apiFetch("/tools"),
         apiFetch("/mcp-servers"),
+        apiFetch("/knowledge-bases"),
       ]);
       setAgents(aRes.items || []);
       setModels(mRes.items || []);
       setSkills(sRes.items || []);
       setTools(tRes.items || []);
       setMcps(mcpRes.items || []);
+      setKnowledgeBases(kbRes.items || []);
     } catch (e: any) {
       setError(e.message);
     }
@@ -341,6 +349,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
       setBindSkillQuery("");
       setBindToolQuery("");
       setBindMcpQuery("");
+      setBindKbQuery("");
       setEPrompt(detail.system_prompt || "");
       setEModelId(detail.default_model_id || "");
       setERecursionLimit(Number(detail.harness_config?.recursion_limit) || 40);
@@ -374,6 +383,20 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
         };
       }
       setMcpConfigs(nextMcpCfg);
+
+      const nextKbCfg: Record<
+        string,
+        { top_k: number; retrieval_mode: string; rerank_model_id: string | null; score_threshold: number }
+      > = {};
+      for (const x of (detail.knowledge_bindings || []).filter((b: any) => b.enabled)) {
+        nextKbCfg[x.kb_id] = {
+          top_k: Number(x.top_k || 5),
+          retrieval_mode: x.retrieval_mode || "hybrid",
+          rerank_model_id: x.rerank_model_id || null,
+          score_threshold: Number(x.score_threshold || 0),
+        };
+      }
+      setKbConfigs(nextKbCfg);
     } catch (e: any) {
       setError(e.message);
     }
@@ -452,6 +475,25 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
     });
   }
 
+  function toggleKbSelection(kb: any) {
+    setKbConfigs((prev) => {
+      if (prev[kb.id]) {
+        const copy = { ...prev };
+        delete copy[kb.id];
+        return copy;
+      }
+      return {
+        ...prev,
+        [kb.id]: {
+          top_k: Number(kb.default_top_k || 5),
+          retrieval_mode: kb.default_retrieval_mode || "hybrid",
+          rerank_model_id: kb.default_rerank_model_id || null,
+          score_threshold: Number(kb.default_score_threshold || 0),
+        },
+      };
+    });
+  }
+
   async function handleSaveOrchestration(e: React.FormEvent) {
     e.preventDefault();
     if (!editAgent) return;
@@ -499,6 +541,19 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
               mcp_server_id,
               allowed_tools: cfg.allowed_tools,
               approval_required_tools: cfg.approval_required_tools,
+              enabled: true,
+            })),
+          ),
+        }),
+        apiFetch(`/agents/${editAgent.id}/bindings/knowledge`, {
+          method: "PUT",
+          body: JSON.stringify(
+            Object.entries(kbConfigs).map(([kb_id, cfg]) => ({
+              kb_id,
+              top_k: Number(cfg.top_k || 5),
+              retrieval_mode: cfg.retrieval_mode || "hybrid",
+              rerank_model_id: cfg.rerank_model_id || null,
+              score_threshold: Number(cfg.score_threshold || 0),
               enabled: true,
             })),
           ),
@@ -648,9 +703,40 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
   }
 
   const modelById = useMemo(() => Object.fromEntries(models.map((m) => [m.id, m])), [models]);
+  const chatModels = useMemo(
+    () =>
+      models.filter((m) => {
+        const caps = (m.capabilities || []).map((c: string) => c.toLowerCase());
+        return caps.length === 0 || caps.includes("chat") || !caps.every((c: string) => c === "embedding" || c === "rerank");
+      }),
+    [models],
+  );
+  const rerankModels = useMemo(
+    () =>
+      models.filter(
+        (m) =>
+          (m.capabilities || []).some((c: string) => c.toLowerCase() === "rerank") &&
+          (editAgent?.scope !== "global" || m.scope === "global"),
+      ),
+    [models, editAgent?.scope],
+  );
   const skillById = useMemo(() => Object.fromEntries(skills.map((s) => [s.id, s])), [skills]);
   const toolById = useMemo(() => Object.fromEntries(tools.map((t) => [t.id, t])), [tools]);
   const mcpById = useMemo(() => Object.fromEntries(mcps.map((m) => [m.id, m])), [mcps]);
+  const kbById = useMemo(() => Object.fromEntries(knowledgeBases.map((k) => [k.id, k])), [knowledgeBases]);
+
+  const filteredBindKbs = useMemo(() => {
+    const q = bindKbQuery.trim().toLowerCase();
+    return knowledgeBases.filter((k) => {
+      if (editAgent?.scope === "global" && k.scope !== "global") return false;
+      if (!q) return true;
+      return (
+        k.name?.toLowerCase().includes(q) ||
+        k.slug?.toLowerCase().includes(q) ||
+        (k.description || "").toLowerCase().includes(q)
+      );
+    });
+  }, [knowledgeBases, bindKbQuery, editAgent?.scope]);
 
   const filteredBindSkills = useMemo(() => {
     const q = bindSkillQuery.trim().toLowerCase();
@@ -852,7 +938,8 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                   </div>
                   <div className="text-sm font-semibold text-white font-mono">
                     {(detailAgent.skill_bindings || []).filter((x: any) => x.enabled).length} Skills ·{" "}
-                    {totalEffectiveTools} {tr("生效 Tools", "Active Tools")} · {enabledMcpBindings.length} MCP
+                    {totalEffectiveTools} {tr("生效 Tools", "Active Tools")} · {enabledMcpBindings.length} MCP ·{" "}
+                    {(detailAgent.knowledge_bindings || []).filter((x: any) => x.enabled).length} KB
                   </div>
                   <div className="flex items-center gap-2 text-[11px] flex-wrap">
                     <span
@@ -1085,6 +1172,44 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                 )}
               </div>
             </div>
+          </div>
+
+          {/* Mounted Knowledge Bases (Agentic RAG) */}
+          <div className="bg-zinc-900/75 border border-zinc-800 rounded-2xl p-4 space-y-2.5">
+            <div className="text-xs font-semibold text-sky-300 flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <BookOpen className="w-3.5 h-3.5" /> {tr("已绑定企业知识库（Agentic RAG · search_knowledge）", "Bound Knowledge Bases (Agentic RAG · search_knowledge)")}
+              </span>
+              <span className="text-[10px] font-mono text-zinc-500">
+                {(detailAgent.knowledge_bindings || []).filter((x: any) => x.enabled).length} {tr("个知识库", "KBs")}
+              </span>
+            </div>
+            {(detailAgent.knowledge_bindings || []).filter((x: any) => x.enabled).length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {(detailAgent.knowledge_bindings || []).filter((x: any) => x.enabled).map((kbBind: any) => {
+                  const kbObj = kbById[kbBind.kb_id];
+                  const rrModel = kbBind.rerank_model_id ? modelById[kbBind.rerank_model_id] : null;
+                  return (
+                    <div key={kbBind.kb_id} className="bg-zinc-950/70 border border-zinc-800 rounded-xl p-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-white truncate">{kbObj?.name || kbBind.kb_id}</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-mono">
+                          {kbBind.retrieval_mode} · K={kbBind.top_k}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-zinc-400 font-mono flex flex-wrap gap-2">
+                        <span>threshold ≥ {Number(kbBind.score_threshold || 0).toFixed(2)}</span>
+                        {rrModel && <span className="text-violet-300">Rerank: {rrModel.display_name}</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="text-xs text-zinc-500 py-3 text-center">
+                {tr("未绑定知识库（点击「编排绑定」可挂载企业知识库并自动启用 search_knowledge 工具）", "No knowledge bases bound (click Orchestrate to attach KBs and enable search_knowledge)")}
+              </div>
+            )}
           </div>
         </div>
       ) : (
@@ -1417,11 +1542,13 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                 onChange={(e) => setCModelId(e.target.value)}
               >
                 <option value="">{tr("暂不绑定（Dry-Run 模拟模式）", "Unbound (Dry-Run simulation mode)")}</option>
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.display_name} ({m.alias})
-                  </option>
-                ))}
+                {chatModels
+                  .filter((m) => cScope !== "global" || m.scope === "global")
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.display_name} ({m.alias})
+                    </option>
+                  ))}
               </select>
             </div>
             {isPlatformAdmin && (
@@ -1527,11 +1654,13 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                     onChange={(e) => setEModelId(e.target.value)}
                   >
                     <option value="">{tr("未绑定（Dry-Run 模拟模式）", "Unbound (Dry-Run simulation)")}</option>
-                    {models.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.display_name} ({m.alias})
-                      </option>
-                    ))}
+                    {chatModels
+                      .filter((m) => editAgent?.scope !== "global" || m.scope === "global")
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.display_name} ({m.alias})
+                        </option>
+                      ))}
                   </select>
                 </div>
                 <div>
@@ -1941,6 +2070,151 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                   )}
                 </div>
               </div>
+
+              {/* Knowledge Bases (RAG + Rerank) — Full-width row inside bindings */}
+              <div className="md:col-span-3 bg-zinc-950/80 border border-zinc-800 rounded-2xl p-3.5 space-y-2.5">
+                <div className="text-xs font-semibold text-sky-300 flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5" /> {tr("知识库（Knowledge Bases · Agentic RAG）", "Knowledge Bases (Agentic RAG)")}
+                  </span>
+                  <span className="text-[10px] bg-sky-500/15 px-2 py-0.5 rounded-full">
+                    {Object.keys(kbConfigs).length} / {knowledgeBases.length}
+                  </span>
+                </div>
+                <div className="relative max-w-sm">
+                  <Search className="w-3 h-3 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={bindKbQuery}
+                    onChange={(e) => setBindKbQuery(e.target.value)}
+                    placeholder={tr("搜索知识库名称或 slug...", "Search knowledge bases...")}
+                    className="w-full bg-zinc-900 border border-zinc-800 focus:border-sky-500/60 rounded-lg pl-7 pr-6 py-1.5 text-[11px] text-zinc-200 placeholder-zinc-500 focus:outline-none"
+                  />
+                  {bindKbQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setBindKbQuery("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-56 overflow-y-auto pr-1">
+                  {filteredBindKbs.map((kb) => {
+                    const cfg = kbConfigs[kb.id];
+                    const checked = Boolean(cfg);
+                    return (
+                      <div
+                        key={kb.id}
+                        className={`p-2.5 rounded-xl border transition space-y-2 ${
+                          checked
+                            ? "bg-sky-500/10 border-sky-500/40"
+                            : "bg-zinc-900/50 border-zinc-800/80 hover:border-zinc-700"
+                        }`}
+                      >
+                        <div
+                          onClick={() => toggleKbSelection(kb)}
+                          className="cursor-pointer flex items-start justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-zinc-100 truncate">{kb.name}</div>
+                            <div className="text-[10px] text-zinc-500 font-mono mt-0.5 truncate">
+                              {kb.slug} · {kb.document_count} docs · {kb.chunk_count} chunks · {kb.scope}
+                            </div>
+                          </div>
+                          <span
+                            className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${
+                              checked ? "bg-sky-500 border-sky-400 text-zinc-950" : "border-zinc-700"
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                          </span>
+                        </div>
+                        {checked && (
+                          <div className="pt-2 border-t border-sky-500/20 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px]">
+                            <div>
+                              <label className="text-zinc-400 block mb-0.5">{tr("检索模式", "Mode")}</label>
+                              <select
+                                className="w-full bg-zinc-950 border border-zinc-800 rounded-md px-1.5 py-1 text-[10px] text-zinc-200"
+                                value={cfg.retrieval_mode}
+                                onChange={(e) =>
+                                  setKbConfigs((prev) => ({
+                                    ...prev,
+                                    [kb.id]: { ...prev[kb.id], retrieval_mode: e.target.value },
+                                  }))
+                                }
+                              >
+                                <option value="hybrid">hybrid</option>
+                                <option value="vector">vector</option>
+                                <option value="keyword">keyword</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="text-zinc-400 block mb-0.5">Top-K</label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={50}
+                                className="w-full bg-zinc-950 border border-zinc-800 rounded-md px-1.5 py-1 text-[10px] text-zinc-200"
+                                value={cfg.top_k}
+                                onChange={(e) =>
+                                  setKbConfigs((prev) => ({
+                                    ...prev,
+                                    [kb.id]: { ...prev[kb.id], top_k: Number(e.target.value) },
+                                  }))
+                                }
+                              />
+                            </div>
+                            <div>
+                              <label className="text-zinc-400 block mb-0.5">{tr("阈值", "Threshold")}</label>
+                              <input
+                                type="number"
+                                step="0.05"
+                                min={0}
+                                max={1}
+                                className="w-full bg-zinc-950 border border-zinc-800 rounded-md px-1.5 py-1 text-[10px] text-zinc-200"
+                                value={cfg.score_threshold}
+                                onChange={(e) =>
+                                  setKbConfigs((prev) => ({
+                                    ...prev,
+                                    [kb.id]: { ...prev[kb.id], score_threshold: Number(e.target.value) },
+                                  }))
+                                }
+                              />
+                            </div>
+                            <div>
+                              <label className="text-zinc-400 block mb-0.5">Rerank</label>
+                              <select
+                                className="w-full bg-zinc-950 border border-zinc-800 rounded-md px-1.5 py-1 text-[10px] text-zinc-200"
+                                value={cfg.rerank_model_id || ""}
+                                onChange={(e) =>
+                                  setKbConfigs((prev) => ({
+                                    ...prev,
+                                    [kb.id]: { ...prev[kb.id], rerank_model_id: e.target.value || null },
+                                  }))
+                                }
+                              >
+                                <option value="">{tr("无 / RRF", "None")}</option>
+                                {rerankModels.map((rm) => (
+                                  <option key={rm.id} value={rm.id}>
+                                    {rm.display_name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {filteredBindKbs.length === 0 && (
+                    <div className="col-span-full text-[11px] text-zinc-600 text-center py-4">
+                      {tr("暂无可用知识库，请先前往左侧「知识库」面板创建并上传文档。", "No knowledge bases available. Create one in the Knowledge Bases panel first.")}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -2024,7 +2298,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                       <span className="text-[10px] text-zinc-500 font-mono">{v.harness_type}</span>
                     </div>
                     <div className="text-[11px] text-zinc-400">
-                      Skills: {v.skills_count} · Tools: {v.tools_count} · MCP: {v.mcp_count}
+                      Skills: {v.skills_count} · Tools: {v.tools_count} · MCP: {v.mcp_count} · KB: {v.knowledge_count ?? 0}
                       {v.changelog ? ` · ${v.changelog}` : ""}
                     </div>
                   </div>

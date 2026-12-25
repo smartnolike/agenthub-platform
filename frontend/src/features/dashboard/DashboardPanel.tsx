@@ -21,7 +21,7 @@ import { useI18n } from "../../lib/i18n";
 interface DashboardPanelProps {
   tenantId: string;
   onInspectTrace: (traceId: string) => void;
-  onNavigate: (tab: "chat" | "agents" | "skills" | "mcp" | "tools" | "models" | "traces" | "billing" | "vault" | "iam") => void;
+  onNavigate: (tab: "chat" | "agents" | "knowledge" | "skills" | "mcp" | "tools" | "models" | "traces" | "billing" | "vault" | "iam") => void;
 }
 
 export function DashboardPanel({ tenantId, onInspectTrace, onNavigate }: DashboardPanelProps) {

@@ -674,7 +674,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
       const [aRes, tRes, mRes] = await Promise.all([
         apiFetch("/agents"),
         apiFetch("/threads"),
-        apiFetch("/models/resolved"),
+        apiFetch("/models/resolved?capability=chat"),
       ]);
       const aItems = aRes.items || [];
       setAgents(aItems);

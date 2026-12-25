@@ -20,6 +20,7 @@ export const en: Record<TranslationKey, string> = {
   "nav.dashboard": "Dashboard",
   "nav.chat": "Chat Workbench",
   "nav.agents": "Agent Hub",
+  "nav.knowledge": "Knowledge Bases",
   "nav.skills": "Skill Market",
   "nav.mcp": "MCP Hub",
   "nav.tools": "Custom Tools",
