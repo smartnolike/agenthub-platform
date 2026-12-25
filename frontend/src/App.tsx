@@ -1,17 +1,22 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   Bot,
   Box,
+  ChevronsUpDown,
   Cpu,
   CreditCard,
+  Globe,
   LayoutDashboard,
   Lock,
   LogOut,
   MessageSquare,
+  Monitor,
+  Moon,
   Server,
   Shield,
   Sparkles,
+  Sun,
   Wrench,
 } from "lucide-react";
 import { AgentsPanel } from "./features/agents/AgentsPanel";
@@ -36,18 +41,21 @@ import {
   subscribeTokenRefreshed,
 } from "./lib/api";
 import { LanguageSwitcher, useI18n } from "./lib/i18n";
-import { ThemeCycleButton, ThemeSwitcher } from "./lib/theme";
+import { ThemeMode, ThemeSwitcher, useTheme } from "./lib/theme";
 
 type Tab = "dashboard" | "chat" | "agents" | "skills" | "mcp" | "tools" | "models" | "traces" | "billing" | "vault" | "iam";
 
 export default function App() {
-  const { t } = useI18n();
+  const { t, tr, lang, setLang } = useI18n();
+  const { mode: themeMode, setMode: setThemeMode } = useTheme();
   const [token, setToken] = useState(getAuth().token);
   const [tenantId, setTenantId] = useState(getAuth().tenantId);
   const [me, setMe] = useState<any>(null);
   const [tab, setTab] = useState<Tab>("dashboard");
   const [inspectTraceId, setInspectTraceId] = useState<string | null>(null);
   const [chatAgentId, setChatAgentId] = useState<string | null>(null);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [email, setEmail] = useState("admin@agenthub.local");
   const [password, setPassword] = useState("Admin123!ChangeMe");
@@ -132,6 +140,24 @@ export default function App() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setUserMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [userMenuOpen]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -262,7 +288,7 @@ export default function App() {
           >
             {(me?.tenants || []).map((t: any) => (
               <option key={t.id} value={t.id}>
-                {t.name} ({t.role})
+                {t.name}
               </option>
             ))}
           </select>
@@ -299,27 +325,152 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Compact User Footer with Single-Icon Theme Cycle, Language Switcher & Logout */}
-        <div className="pt-3 mt-3 border-t border-zinc-800/80 px-1">
-          <div className="flex items-center justify-between gap-1.5 px-1">
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-zinc-200 truncate">{me?.display_name || "Admin"}</div>
-              <div className="text-[10px] text-zinc-500 truncate">{me?.email}</div>
-            </div>
-            <div className="flex items-center gap-0.5 shrink-0">
-              <ThemeCycleButton />
-              <LanguageSwitcher variant="icon" />
+        {/* User Profile Card with Upward Popover Menu */}
+        {(() => {
+          const currentTenantObj = (me?.tenants || []).find((x: any) => x.id === tenantId);
+          const roleKey = me?.is_platform_admin ? "platform_admin" : currentTenantObj?.role || "member";
+          const roleBadgeMap: Record<string, { label: string; cls: string }> = {
+            platform_admin: {
+              label: "Platform Admin",
+              cls: "bg-indigo-500/15 text-indigo-300 border-indigo-500/35",
+            },
+            tenant_admin: {
+              label: tr("租户管理员", "Tenant Admin"),
+              cls: "bg-amber-500/15 text-amber-300 border-amber-500/35",
+            },
+            developer: {
+              label: tr("开发者", "Developer"),
+              cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
+            },
+            member: {
+              label: tr("成员", "Member"),
+              cls: "bg-zinc-800 text-zinc-300 border-zinc-700",
+            },
+          };
+          const roleBadge = roleBadgeMap[roleKey] || roleBadgeMap.member;
+          const displayName = me?.display_name || "Admin";
+          const avatarChar = displayName.trim().slice(0, 1).toUpperCase();
+          const themeOpts: { id: ThemeMode; label: string; icon: React.ReactNode }[] = [
+            { id: "system", label: t("theme.system"), icon: <Monitor className="w-3.5 h-3.5" /> },
+            { id: "light", label: t("theme.light"), icon: <Sun className="w-3.5 h-3.5" /> },
+            { id: "dark", label: t("theme.dark"), icon: <Moon className="w-3.5 h-3.5" /> },
+          ];
+
+          return (
+            <div ref={userMenuRef} className="relative pt-3 mt-3 border-t border-zinc-800/80 px-1">
+              {userMenuOpen && (
+                <div className="absolute bottom-full left-0 right-0 mb-2 z-50 bg-zinc-900 border border-zinc-800 rounded-2xl p-3 shadow-2xl space-y-3">
+                  {/* Account Header */}
+                  <div className="pb-2.5 border-b border-zinc-800/80 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white truncate">{displayName}</span>
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full border font-medium shrink-0 ${roleBadge.cls}`}>
+                        {roleBadge.label}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-zinc-400 truncate">{me?.email}</div>
+                  </div>
+
+                  {/* Theme Switcher */}
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-medium text-zinc-500 uppercase tracking-wider px-0.5">
+                      {tr("外观主题", "Appearance")}
+                    </div>
+                    <div className="theme-switcher grid grid-cols-3 gap-1 bg-zinc-950 border border-zinc-800 rounded-xl p-1 text-[11px]">
+                      {themeOpts.map((opt) => {
+                        const active = themeMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setThemeMode(opt.id)}
+                            className={`flex items-center justify-center gap-1 py-1.5 rounded-lg transition ${
+                              active
+                                ? "bg-indigo-600 text-white font-medium shadow-sm"
+                                : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60"
+                            }`}
+                          >
+                            {opt.icon}
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Language Switcher */}
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-medium text-zinc-500 uppercase tracking-wider px-0.5 flex items-center gap-1">
+                      <Globe className="w-3 h-3" /> {tr("界面语言", "Language")}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 bg-zinc-950 border border-zinc-800 rounded-xl p-1 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setLang("zh")}
+                        className={`py-1.5 rounded-lg transition ${
+                          lang === "zh"
+                            ? "bg-indigo-600 text-white font-medium shadow-sm"
+                            : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60"
+                        }`}
+                      >
+                        简体中文
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLang("en")}
+                        className={`py-1.5 rounded-lg transition ${
+                          lang === "en"
+                            ? "bg-indigo-600 text-white font-medium shadow-sm"
+                            : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60"
+                        }`}
+                      >
+                        English
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Logout Action */}
+                  <div className="pt-2 border-t border-zinc-800/80">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        handleLogout();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-medium text-rose-400 hover:bg-rose-950/70 transition"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>{t("app.signOut")}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <button
-                onClick={handleLogout}
-                className="text-zinc-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-zinc-900 transition"
-                title={t("app.signOut")}
-                aria-label={t("app.signOut")}
+                type="button"
+                onClick={() => setUserMenuOpen((prev) => !prev)}
+                className={`w-full flex items-center gap-2.5 p-2 rounded-xl border transition text-left ${
+                  userMenuOpen
+                    ? "bg-zinc-900 border-indigo-500/40"
+                    : "bg-zinc-900/50 hover:bg-zinc-900 border-zinc-800/80 hover:border-zinc-700"
+                }`}
               >
-                <LogOut className="w-4 h-4" />
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white text-xs font-semibold shrink-0 shadow-sm">
+                  {avatarChar}
+                </div>
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="text-xs font-medium text-zinc-100 truncate">{displayName}</div>
+                  <div>
+                    <span className={`inline-flex items-center text-[10px] px-1.5 py-[1px] rounded-md border font-medium ${roleBadge.cls}`}>
+                      {roleBadge.label}
+                    </span>
+                  </div>
+                </div>
+                <ChevronsUpDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
               </button>
             </div>
-          </div>
-        </div>
+          );
+        })()}
       </aside>
 
       {/* Main Content */}
