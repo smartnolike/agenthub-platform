@@ -735,18 +735,22 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                   <MessageSquare className="w-3.5 h-3.5" /> {tr("去对话测试", "Test in Chat")}
                 </button>
               )}
-              <button
-                onClick={() => openOrchestrate(detailAgent)}
-                className="inline-flex items-center gap-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3 py-1.5 rounded-xl transition"
-              >
-                <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> {tr("编排绑定", "Orchestrate")}
-              </button>
-              <button
-                onClick={() => openVersions(detailAgent)}
-                className="inline-flex items-center gap-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3 py-1.5 rounded-xl transition"
-              >
-                <History className="w-3.5 h-3.5 text-emerald-400" /> {tr("发布 / 回滚", "Publish / Rollback")}
-              </button>
+              {(detailAgent.scope === "tenant" || isPlatformAdmin) && (
+                <>
+                  <button
+                    onClick={() => openOrchestrate(detailAgent)}
+                    className="inline-flex items-center gap-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3 py-1.5 rounded-xl transition"
+                  >
+                    <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> {tr("编排绑定", "Orchestrate")}
+                  </button>
+                  <button
+                    onClick={() => openVersions(detailAgent)}
+                    className="inline-flex items-center gap-1.5 text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-100 px-3 py-1.5 rounded-xl transition"
+                  >
+                    <History className="w-3.5 h-3.5 text-emerald-400" /> {tr("发布 / 回滚", "Publish / Rollback")}
+                  </button>
+                </>
+              )}
               {onOpenTraces && (
                 <button
                   onClick={onOpenTraces}
@@ -1217,13 +1221,15 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                         >
                           <Copy className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          onClick={() => setConfirmDeleteAgent(a)}
-                          className="text-zinc-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-zinc-800 transition"
-                          title={tr("删除 Agent", "Delete Agent")}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {(a.scope === "tenant" || isPlatformAdmin) && (
+                          <button
+                            onClick={() => setConfirmDeleteAgent(a)}
+                            className="text-zinc-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-zinc-800 transition"
+                            title={tr("删除 Agent", "Delete Agent")}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1261,23 +1267,36 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
                   <div className="pt-3 border-t border-zinc-800/80 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                     <button
                       onClick={() => openAgentDetail(a)}
-                      className="flex items-center justify-center gap-1 text-xs bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 px-3 py-2 rounded-xl transition font-medium"
+                      className={`flex items-center justify-center gap-1 text-xs bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 px-3 py-2 rounded-xl transition font-medium ${
+                        a.scope === "global" && !isPlatformAdmin ? "flex-1" : ""
+                      }`}
                       title={tr("查看 Agent 只读配置全景", "Inspect full read-only Agent configuration")}
                     >
                       <Eye className="w-3.5 h-3.5 text-emerald-400" /> {tr("详情", "Details")}
                     </button>
-                    <button
-                      onClick={() => openOrchestrate(a)}
-                      className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 py-2 rounded-xl transition font-medium"
-                    >
-                      <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> {tr("编排", "Orchestrate")}
-                    </button>
-                    <button
-                      onClick={() => openVersions(a)}
-                      className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-indigo-500/15 hover:bg-indigo-600 text-indigo-200 hover:text-white border border-indigo-500/30 py-2 rounded-xl transition font-medium"
-                    >
-                      <History className="w-3.5 h-3.5" /> {tr("发布", "Publish")}
-                    </button>
+                    {a.scope === "tenant" || isPlatformAdmin ? (
+                      <>
+                        <button
+                          onClick={() => openOrchestrate(a)}
+                          className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 py-2 rounded-xl transition font-medium"
+                        >
+                          <Settings2 className="w-3.5 h-3.5 text-indigo-400" /> {tr("编排", "Orchestrate")}
+                        </button>
+                        <button
+                          onClick={() => openVersions(a)}
+                          className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-indigo-500/15 hover:bg-indigo-600 text-indigo-200 hover:text-white border border-indigo-500/30 py-2 rounded-xl transition font-medium"
+                        >
+                          <History className="w-3.5 h-3.5" /> {tr("发布", "Publish")}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        onClick={() => setConfirmForkAgent(a)}
+                        className="flex-1 flex items-center justify-center gap-1.5 text-xs bg-indigo-500/15 hover:bg-indigo-600 text-indigo-200 hover:text-white border border-indigo-500/30 py-2 rounded-xl transition font-medium"
+                      >
+                        <Copy className="w-3.5 h-3.5" /> {tr("克隆到本租户", "Fork to Tenant")}
+                      </button>
+                    )}
                   </div>
                 </div>
               );

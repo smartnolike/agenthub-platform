@@ -46,11 +46,13 @@ async def _bootstrap_initial_data() -> None:
         t_res = await db.execute(select(Tenant).where(Tenant.slug == "default"))
         tenant = t_res.scalar_one_or_none()
         if not tenant:
-            tenant = Tenant(slug="default", name="Default Workspace")
+            tenant = Tenant(slug="default", name="Platform Core")
             db.add(tenant)
             await db.flush()
             db.add(TenantQuota(tenant_id=tenant.id))
             db.add(TenantMembership(tenant_id=tenant.id, user_id=admin.id, role="tenant_admin"))
+        elif tenant.name == "Default Workspace":
+            tenant.name = "Platform Core"
         await db.commit()
 
 

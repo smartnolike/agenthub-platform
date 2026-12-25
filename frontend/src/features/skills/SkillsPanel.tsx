@@ -505,7 +505,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
               ))}
             </select>
 
-            {!isPublishedVersion && activeVersion && (
+            {(detailSkill.scope === "tenant" || isPlatformAdmin) && !isPublishedVersion && activeVersion && (
               <button
                 onClick={() => handleRollback(activeVersion.id)}
                 className="inline-flex items-center gap-1.5 text-xs bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 px-3 py-1.5 rounded-xl transition"
@@ -514,7 +514,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
               </button>
             )}
 
-            {detailSkill.source_type === "github" && (
+            {(detailSkill.scope === "tenant" || isPlatformAdmin) && detailSkill.source_type === "github" && (
               <button
                 onClick={() => handleSyncGithub(detailSkill)}
                 disabled={syncingSkillId === detailSkill.id}
@@ -525,7 +525,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
               </button>
             )}
 
-            {detailSkill.kind === "inline" && (
+            {(detailSkill.scope === "tenant" || isPlatformAdmin) && detailSkill.kind === "inline" && (
               <button
                 onClick={() => {
                   setNewVerContent(fileContent);
@@ -1062,7 +1062,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
               </button>
 
               <div className="flex items-center gap-1">
-                {s.source_type === "github" && (
+                {(s.scope === "tenant" || isPlatformAdmin) && s.source_type === "github" && (
                   <button
                     onClick={() => handleSyncGithub(s)}
                     disabled={syncingSkillId === s.id}

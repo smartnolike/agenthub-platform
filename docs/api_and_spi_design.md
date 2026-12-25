@@ -48,10 +48,16 @@
 | `POST` | `/auth/refresh` | 使用 HttpOnly Refresh Cookie 换取新 Access Token（强校验 `type == "refresh"` 与 Redis `refresh:{jti}`；前端单飞自动静默续期并透明重放 JSON/SSE/下载请求） | Cookie |
 | `POST` | `/auth/logout` | 吊销 Redis 中的 Refresh Token 并清除 Refresh Cookie（前端退出登录自动调用） | Cookie / Authenticated |
 | `GET` | `/auth/me` | 获取当前用户信息及所属租户/角色列表 | Authenticated |
-| `GET/POST` | `/tenants` | 租户列表 / 创建租户 | `platform_admin` |
-| `GET/POST/DELETE` | `/tenants/{id}/members` (`DELETE /tenants/{id}/members/{uid}`) | 租户成员列表、添加/分配 RBAC 角色与移除 | `tenant_admin` |
+| `GET/POST` | `/tenants` | 租户列表（含 `member_count` / `agent_count` 统计）/ 创建租户（支持可选 `initial_admin_user_id`，不再自动把平台管理员塞入 `tenant_memberships`） | `platform_admin` |
+| `PATCH` | `/tenants/{id}` | 修改租户显示名称或启停状态（`active` / `suspended`） | `platform_admin` |
+| `GET/POST/PATCH/DELETE` | `/tenants/{id}/members` (`PATCH/DELETE /tenants/{id}/members/{uid}`) | 当前租户成员列表、添加已有/新建用户、修改成员 RBAC 角色与移除成员 | `tenant_admin` |
+| `GET/POST` | `/users` | 平台全局用户列表（含各用户绑定的全部租户与角色）/ 创建全局用户并同步绑定多个租户 | `platform_admin` |
+| `PATCH` | `/users/{uid}` | 编辑用户显示名称、启用/禁用状态、Platform Admin 标记或重置密码（带防自禁用/自降权保护） | `platform_admin` |
+| `PUT` | `/users/{uid}/memberships` | 全量同步指定用户绑定的租户与各租户 RBAC 角色列表 | `platform_admin` |
 | `GET/POST/DELETE` | `/api-keys` | 租户 API Key 列表 / 创建（仅创建时返回一次明文）/ 吊销 | `developer`+ |
 | `GET/POST/PATCH/DELETE` | `/secrets` (`?category=...&q=...`) | 凭据保险箱管理（支持按用途分类、引用计数与原地密钥轮换 `key_version` 递增，查询永远脱敏） | `developer`+ |
+
+> **全局资源（`scope = "global"`）写权限约定**：所有模块（`agents` / `skills` / `mcp` / `tools` / `models` / `secrets`）的 `global` 资源创建、编辑、编排绑定、发布、回滚、同步与删除均强制要求 `platform_admin`（否则返回 `403 RBAC_DENIED`）；普通租户角色对 `global` 资源只读可见，Agent 可通过 `POST /agents/{id}/fork` 克隆到本租户私有空间后定制。
 
 ### 2.2 配额与计费（`billing`）
 | Method | Endpoint | 说明 | 权限要求 |

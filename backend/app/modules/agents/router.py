@@ -86,6 +86,13 @@ async def _get_visible_agent(db: AsyncSession, agent_id: uuid.UUID, ctx: Request
     return agent
 
 
+async def _get_writable_agent(db: AsyncSession, agent_id: uuid.UUID, ctx: RequestContext) -> Agent:
+    agent = await _get_visible_agent(db, agent_id, ctx)
+    if agent.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can modify global agents", 403)
+    return agent
+
+
 @router.get("")
 async def list_agents(
     ctx: RequestContext = Depends(require_role("member")),
@@ -213,7 +220,7 @@ async def update_agent(
     ctx: RequestContext = Depends(require_role("developer")),
     db: AsyncSession = Depends(get_db),
 ):
-    agent = await _get_visible_agent(db, agent_id, ctx)
+    agent = await _get_writable_agent(db, agent_id, ctx)
     for field, val in body.model_dump(exclude_unset=True).items():
         setattr(agent, field, val)
     await db.commit()
@@ -226,9 +233,7 @@ async def delete_agent(
     ctx: RequestContext = Depends(require_role("developer")),
     db: AsyncSession = Depends(get_db),
 ):
-    agent = await _get_visible_agent(db, agent_id, ctx)
-    if agent.scope == "global" and not ctx.is_platform_admin:
-        raise AppError("RBAC_DENIED", "Only platform_admin can delete global agents", 403)
+    agent = await _get_writable_agent(db, agent_id, ctx)
     agent.status = "archived"
     await db.commit()
     return {"id": str(agent.id), "status": "archived"}
@@ -268,7 +273,7 @@ async def set_skill_bindings(
     ctx: RequestContext = Depends(require_role("developer")),
     db: AsyncSession = Depends(get_db),
 ):
-    agent = await _get_visible_agent(db, agent_id, ctx)
+    agent = await _get_writable_agent(db, agent_id, ctx)
     await db.execute(delete(AgentSkillBinding).where(AgentSkillBinding.agent_id == agent.id))
     for item in items:
         db.add(AgentSkillBinding(agent_id=agent.id, **item.model_dump()))
@@ -283,7 +288,7 @@ async def set_tool_bindings(
     ctx: RequestContext = Depends(require_role("developer")),
     db: AsyncSession = Depends(get_db),
 ):
-    agent = await _get_visible_agent(db, agent_id, ctx)
+    agent = await _get_writable_agent(db, agent_id, ctx)
     await db.execute(delete(AgentToolBinding).where(AgentToolBinding.agent_id == agent.id))
     for item in items:
         db.add(AgentToolBinding(agent_id=agent.id, **item.model_dump()))
@@ -298,7 +303,7 @@ async def set_mcp_bindings(
     ctx: RequestContext = Depends(require_role("developer")),
     db: AsyncSession = Depends(get_db),
 ):
-    agent = await _get_visible_agent(db, agent_id, ctx)
+    agent = await _get_writable_agent(db, agent_id, ctx)
     await db.execute(delete(AgentMcpBinding).where(AgentMcpBinding.agent_id == agent.id))
     for item in items:
         db.add(AgentMcpBinding(agent_id=agent.id, **item.model_dump()))
@@ -314,7 +319,7 @@ async def publish_agent(
     db: AsyncSession = Depends(get_db),
 ):
     """Freeze an immutable AgentVersion snapshot (including exact skill/tool/mcp bindings)."""
-    agent = await _get_visible_agent(db, agent_id, ctx)
+    agent = await _get_writable_agent(db, agent_id, ctx)
     next_num = agent.latest_version_number + 1
     label = body.version_label or f"v{next_num}"
 
@@ -416,7 +421,7 @@ async def rollback_agent(
     ctx: RequestContext = Depends(require_role("developer")),
     db: AsyncSession = Depends(get_db),
 ):
-    agent = await _get_visible_agent(db, agent_id, ctx)
+    agent = await _get_writable_agent(db, agent_id, ctx)
     ver = await db.get(AgentVersion, body.version_id)
     if not ver or ver.agent_id != agent.id:
         raise AppError("RESOURCE_NOT_FOUND", "Target agent version not found", 404)

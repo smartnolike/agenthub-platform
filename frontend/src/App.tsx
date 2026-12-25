@@ -67,14 +67,14 @@ export default function App() {
     resetLocalSession("");
   }
 
-  async function loadMe() {
+  async function loadMe(preferredTenantId?: string) {
     try {
       const data = await apiFetch("/auth/me");
       setMe(data);
       const tenants: any[] = data.tenants || [];
-      const currentTenantId = getAuth().tenantId || tenantId;
-      const validCurrent = tenants.find((t: any) => t.id === currentTenantId);
-      const nextTenantId = validCurrent ? validCurrent.id : tenants[0]?.id || "";
+      const targetTenantId = preferredTenantId || getAuth().tenantId || tenantId;
+      const validTarget = tenants.find((t: any) => t.id === targetTenantId);
+      const nextTenantId = validTarget ? validTarget.id : tenants[0]?.id || "";
       if (nextTenantId) {
         setAuth(getAuth().token || token, nextTenantId);
       }
@@ -82,6 +82,14 @@ export default function App() {
     } catch {
       await handleLogout();
     }
+  }
+
+  function handleSwitchTenant(nextTenantId: string) {
+    if (!nextTenantId) return;
+    setTenantId(nextTenantId);
+    setAuth(getAuth().token || token, nextTenantId);
+    setInspectTraceId(null);
+    setChatAgentId(null);
   }
 
   const isAuthenticated = Boolean(token);
@@ -250,12 +258,7 @@ export default function App() {
           <select
             className="w-full bg-zinc-900 border border-zinc-800 hover:border-zinc-700 rounded-xl px-2.5 py-2 text-xs text-zinc-100 focus:outline-none focus:border-indigo-500 transition"
             value={tenantId}
-            onChange={(e) => {
-              setTenantId(e.target.value);
-              setAuth(token, e.target.value);
-              setInspectTraceId(null);
-              setChatAgentId(null);
-            }}
+            onChange={(e) => handleSwitchTenant(e.target.value)}
           >
             {(me?.tenants || []).map((t: any) => (
               <option key={t.id} value={t.id}>
@@ -374,8 +377,10 @@ export default function App() {
               <IamPanel
                 key={`iam-${tenantId}`}
                 tenantId={tenantId}
+                currentTenant={(me?.tenants || []).find((x: any) => x.id === tenantId) || null}
                 isPlatformAdmin={Boolean(me?.is_platform_admin)}
-                onTenantsChanged={loadMe}
+                onSwitchTenant={handleSwitchTenant}
+                onTenantsChanged={(switchToId?: string) => loadMe(switchToId)}
               />
             )}
 

@@ -596,6 +596,8 @@ async def create_skill_version(
     db: AsyncSession = Depends(get_db),
 ):
     skill = await _get_visible_skill(db, skill_id, ctx)
+    if skill.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can modify global skills", 403)
     next_num = skill.latest_version_number + 1
     sha = hashlib.sha256(body.content.encode("utf-8")).hexdigest()
     ver = SkillVersion(
@@ -686,6 +688,8 @@ async def rollback_skill(
     db: AsyncSession = Depends(get_db),
 ):
     skill = await _get_visible_skill(db, skill_id, ctx)
+    if skill.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can modify global skills", 403)
     ver = await db.get(SkillVersion, body.version_id)
     if not ver or ver.skill_id != skill.id:
         raise AppError("RESOURCE_NOT_FOUND", "Target skill version not found", 404)
@@ -701,6 +705,8 @@ async def sync_skill_from_github(
     db: AsyncSession = Depends(get_db),
 ):
     skill = await _get_visible_skill(db, skill_id, ctx)
+    if skill.scope == "global" and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can modify global skills", 403)
     if skill.source_type != "github" or not skill.github_repo_url:
         raise AppError("VALIDATION_ERROR", "Skill is not linked to a GitHub repository", 422)
 

@@ -98,10 +98,15 @@ flowchart TD
   * **企业 SSO 扩展**：预留标准 OIDC（OpenID Connect）`IdentityProvider` 接口，可一键对接 Keycloak / Okta / Entra ID / 飞书 / 企微并支持 JIT 自动建号与群组角色映射。
   * **多租户上下文**：请求通过 `X-Tenant-ID`（或 API Key 隐式绑定）解析目标租户，由统一依赖层产出不可变 `RequestContext(user_id, tenant_id, role)`，Repository 层强制注入 `tenant_id` 隔离。
 
-* **作用域解析规则（Scope Resolution）**：
-  * Skill、MCP、Model 配置均带有 `scope: "global" | "tenant"` 与 `tenant_id (nullable)`。
-  * 租户可见资产 = `scope == 'global' AND enabled` $\cup$ `tenant_id == current_tenant`。
-  * 若存在同名逻辑模型别名（如 `default-reasoning`），**租户级配置优先覆盖全局配置**。
+* **多租户账号与隔离模型（Global User + Isolated Tenant Workspace）**：
+  * **用户（User）** 为平台级全局登录账号（一个邮箱唯一），**租户（Tenant）** 为资源隔离空间（Agent、Skill、MCP、Custom Tool、Model、Trace、计费账单、API Key 与租户凭据严格隔离），两者通过 **成员关系（`tenant_memberships` + `role`）** 多对多绑定。
+  * 系统默认初始化平台级核心空间 **`Platform Core`**（`slug: default`）；平台管理员新建业务租户时**不自动将平台管理员写入 `tenant_memberships`**（平台管理员天生具备全部活跃租户的管理权限），但可在创建时可选指定一名初始 `tenant_admin` 并一键切换进入新工作空间。
+  * 控制台提供「当前租户成员（含角色彩色徽章与弹窗改角色）」「平台用户管理（全局用户列表、多租户批量绑定与账号启停/改密）」「租户管理（一键切换工作空间、成员/Agent 计数与编辑）」与「API Keys」四视图闭环。
+
+* **作用域解析与写权限规则（Scope Resolution & Global Write Guard）**：
+  * Agent、Skill、MCP、Custom Tool、Model 与 Secret 均带有 `scope: "global" | "tenant"` 与 `tenant_id (nullable)`。
+  * **读可见性**：租户可见资产 = `scope == 'global' AND enabled` $\cup$ `tenant_id == current_tenant`；若存在同名逻辑模型别名（如 `default-reasoning`），**租户级配置优先覆盖全局配置**。
+  * **写权限红线**：所有 `scope == 'global'` 的全局共享资源**严格仅允许 `platform_admin` 创建、编辑、编排绑定、发布版本、回滚、GitHub 同步及删除**；普通租户管理员与开发者对全局资源只读可见，可通过 `Fork` 克隆为本租户私有副本后再行定制，前后端双重拦截。
 * **敏感凭据安全（Credential Vault）**：
   * 模型 Provider API Key、MCP Bearer Token/OAuth Secret、GitHub Private Token 均使用 **信封加密（Envelope Encryption：AES-256-GCM + Master Key）** 存储，API 响应永远脱敏，仅在执行面内存按需解密。
 * **配额与计费双层机制**：

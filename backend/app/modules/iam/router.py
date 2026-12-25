@@ -3,7 +3,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Cookie, Depends, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -19,6 +19,7 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
+from app.modules.agents.models import Agent
 from app.modules.billing.models import TenantQuota
 from app.modules.iam.deps import RequestContext, get_request_context, require_role, resolve_scope_and_tenant
 from app.modules.iam.models import ApiKey, Secret, Tenant, TenantMembership, User
@@ -34,6 +35,12 @@ class LoginRequest(BaseModel):
 class TenantCreate(BaseModel):
     slug: str = Field(min_length=2, max_length=64)
     name: str = Field(min_length=1, max_length=128)
+    initial_admin_user_id: uuid.UUID | None = None
+
+
+class TenantUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    status: str | None = Field(default=None, pattern="^(active|suspended)$")
 
 
 class MemberAddRequest(BaseModel):
@@ -41,6 +48,34 @@ class MemberAddRequest(BaseModel):
     display_name: str | None = None
     password: str | None = None
     role: str = Field(default="developer", pattern="^(tenant_admin|developer|member)$")
+
+
+class MemberRoleUpdate(BaseModel):
+    role: str = Field(pattern="^(tenant_admin|developer|member)$")
+
+
+class UserMembershipInput(BaseModel):
+    tenant_id: uuid.UUID
+    role: str = Field(default="developer", pattern="^(tenant_admin|developer|member)$")
+
+
+class UserCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    display_name: str | None = None
+    password: str = Field(min_length=6, max_length=128)
+    is_platform_admin: bool = False
+    memberships: list[UserMembershipInput] = Field(default_factory=list)
+
+
+class UserUpdate(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=128)
+    status: str | None = Field(default=None, pattern="^(active|disabled)$")
+    is_platform_admin: bool | None = None
+    password: str | None = Field(default=None, min_length=6, max_length=128)
+
+
+class UserMembershipsSyncRequest(BaseModel):
+    memberships: list[UserMembershipInput] = Field(default_factory=list)
 
 
 class ApiKeyCreate(BaseModel):
@@ -176,10 +211,32 @@ async def list_tenants(
     db: AsyncSession = Depends(get_db),
 ):
     res = await db.execute(select(Tenant).order_by(Tenant.created_at.desc()))
+    tenants = list(res.scalars())
+
+    member_counts_res = await db.execute(
+        select(TenantMembership.tenant_id, func.count(TenantMembership.id)).group_by(TenantMembership.tenant_id)
+    )
+    member_counts = {row[0]: int(row[1]) for row in member_counts_res.all()}
+
+    agent_counts_res = await db.execute(
+        select(Agent.tenant_id, func.count(Agent.id))
+        .where(Agent.tenant_id.is_not(None), Agent.status != "archived")
+        .group_by(Agent.tenant_id)
+    )
+    agent_counts = {row[0]: int(row[1]) for row in agent_counts_res.all()}
+
     return {
         "items": [
-            {"id": str(t.id), "slug": t.slug, "name": t.name, "status": t.status, "created_at": t.created_at}
-            for t in res.scalars()
+            {
+                "id": str(t.id),
+                "slug": t.slug,
+                "name": t.name,
+                "status": t.status,
+                "member_count": member_counts.get(t.id, 0),
+                "agent_count": agent_counts.get(t.id, 0),
+                "created_at": t.created_at,
+            }
+            for t in tenants
         ]
     }
 
@@ -198,7 +255,29 @@ async def create_tenant(
     db.add(tenant)
     await db.flush()
     db.add(TenantQuota(tenant_id=tenant.id))
-    db.add(TenantMembership(tenant_id=tenant.id, user_id=ctx.user_id, role="tenant_admin"))
+    if body.initial_admin_user_id:
+        init_user = await db.get(User, body.initial_admin_user_id)
+        if not init_user:
+            raise AppError("RESOURCE_NOT_FOUND", "Initial admin user not found", 404)
+        db.add(TenantMembership(tenant_id=tenant.id, user_id=init_user.id, role="tenant_admin"))
+    await db.commit()
+    return {"id": str(tenant.id), "slug": tenant.slug, "name": tenant.name, "status": tenant.status}
+
+
+@router.patch("/tenants/{tenant_id}")
+async def update_tenant(
+    tenant_id: uuid.UUID,
+    body: TenantUpdate,
+    ctx: RequestContext = Depends(require_role("platform_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    tenant = await db.get(Tenant, tenant_id)
+    if not tenant:
+        raise AppError("RESOURCE_NOT_FOUND", "Tenant not found", 404)
+    if body.name is not None:
+        tenant.name = body.name.strip()
+    if body.status is not None:
+        tenant.status = body.status
     await db.commit()
     return {"id": str(tenant.id), "slug": tenant.slug, "name": tenant.name, "status": tenant.status}
 
@@ -273,6 +352,30 @@ async def add_tenant_member(
     return {"user_id": str(user.id), "email": user.email, "tenant_id": str(tenant_id), "role": membership.role}
 
 
+@router.patch("/tenants/{tenant_id}/members/{user_id}")
+async def update_tenant_member_role(
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    body: MemberRoleUpdate,
+    ctx: RequestContext = Depends(require_role("tenant_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    if not ctx.is_platform_admin and ctx.tenant_id != tenant_id:
+        raise AppError("TENANT_FORBIDDEN", "Cannot manage another tenant's members", 403)
+    res = await db.execute(
+        select(TenantMembership).where(
+            TenantMembership.tenant_id == tenant_id,
+            TenantMembership.user_id == user_id,
+        )
+    )
+    membership = res.scalar_one_or_none()
+    if not membership:
+        raise AppError("RESOURCE_NOT_FOUND", "Membership not found", 404)
+    membership.role = body.role
+    await db.commit()
+    return {"user_id": str(user_id), "tenant_id": str(tenant_id), "role": membership.role}
+
+
 @router.delete("/tenants/{tenant_id}/members/{user_id}")
 async def remove_tenant_member(
     tenant_id: uuid.UUID,
@@ -294,6 +397,146 @@ async def remove_tenant_member(
     await db.delete(membership)
     await db.commit()
     return {"status": "removed"}
+
+
+@router.get("/users")
+async def list_users(
+    ctx: RequestContext = Depends(require_role("platform_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    users = list((await db.execute(select(User).order_by(User.created_at.desc()))).scalars())
+    m_rows = (
+        await db.execute(
+            select(TenantMembership, Tenant)
+            .join(Tenant, Tenant.id == TenantMembership.tenant_id)
+            .order_by(Tenant.created_at)
+        )
+    ).all()
+    by_user: dict[uuid.UUID, list[dict]] = {}
+    for m, t in m_rows:
+        by_user.setdefault(m.user_id, []).append(
+            {
+                "tenant_id": str(t.id),
+                "tenant_slug": t.slug,
+                "tenant_name": t.name,
+                "role": m.role,
+            }
+        )
+    return {
+        "items": [
+            {
+                "id": str(u.id),
+                "email": u.email,
+                "display_name": u.display_name,
+                "status": u.status,
+                "is_platform_admin": u.is_platform_admin,
+                "last_login_at": u.last_login_at,
+                "created_at": u.created_at,
+                "memberships": by_user.get(u.id, []),
+            }
+            for u in users
+        ]
+    }
+
+
+@router.post("/users", status_code=201)
+async def create_user(
+    body: UserCreate,
+    ctx: RequestContext = Depends(require_role("platform_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    email = body.email.strip().lower()
+    exists = await db.execute(select(User).where(User.email == email))
+    if exists.scalar_one_or_none():
+        raise AppError("CONFLICT", f"User email '{email}' already exists", 409)
+
+    user = User(
+        email=email,
+        display_name=(body.display_name or "").strip() or email.split("@")[0],
+        password_hash=hash_password(body.password),
+        is_platform_admin=body.is_platform_admin,
+    )
+    db.add(user)
+    await db.flush()
+
+    seen_tenants: set[uuid.UUID] = set()
+    for item in body.memberships:
+        if item.tenant_id in seen_tenants:
+            continue
+        tenant = await db.get(Tenant, item.tenant_id)
+        if not tenant:
+            raise AppError("RESOURCE_NOT_FOUND", f"Tenant '{item.tenant_id}' not found", 404)
+        seen_tenants.add(item.tenant_id)
+        db.add(TenantMembership(tenant_id=item.tenant_id, user_id=user.id, role=item.role))
+
+    await db.commit()
+    return {
+        "id": str(user.id),
+        "email": user.email,
+        "display_name": user.display_name,
+        "status": user.status,
+        "is_platform_admin": user.is_platform_admin,
+    }
+
+
+@router.patch("/users/{user_id}")
+async def update_user(
+    user_id: uuid.UUID,
+    body: UserUpdate,
+    ctx: RequestContext = Depends(require_role("platform_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    user = await db.get(User, user_id)
+    if not user:
+        raise AppError("RESOURCE_NOT_FOUND", "User not found", 404)
+    if user.id == ctx.user_id:
+        if body.status == "disabled":
+            raise AppError("VALIDATION_ERROR", "Cannot disable your own account", 400)
+        if body.is_platform_admin is False:
+            raise AppError("VALIDATION_ERROR", "Cannot revoke your own platform admin privilege", 400)
+
+    if body.display_name is not None:
+        user.display_name = body.display_name.strip()
+    if body.status is not None:
+        user.status = body.status
+    if body.is_platform_admin is not None:
+        user.is_platform_admin = body.is_platform_admin
+    if body.password:
+        user.password_hash = hash_password(body.password)
+
+    await db.commit()
+    return {
+        "id": str(user.id),
+        "email": user.email,
+        "display_name": user.display_name,
+        "status": user.status,
+        "is_platform_admin": user.is_platform_admin,
+    }
+
+
+@router.put("/users/{user_id}/memberships")
+async def sync_user_memberships(
+    user_id: uuid.UUID,
+    body: UserMembershipsSyncRequest,
+    ctx: RequestContext = Depends(require_role("platform_admin", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    user = await db.get(User, user_id)
+    if not user:
+        raise AppError("RESOURCE_NOT_FOUND", "User not found", 404)
+
+    desired: dict[uuid.UUID, str] = {}
+    for item in body.memberships:
+        tenant = await db.get(Tenant, item.tenant_id)
+        if not tenant:
+            raise AppError("RESOURCE_NOT_FOUND", f"Tenant '{item.tenant_id}' not found", 404)
+        desired[item.tenant_id] = item.role
+
+    await db.execute(delete(TenantMembership).where(TenantMembership.user_id == user_id))
+    for tid, role in desired.items():
+        db.add(TenantMembership(tenant_id=tid, user_id=user_id, role=role))
+    await db.commit()
+    return {"user_id": str(user_id), "count": len(desired)}
 
 
 @router.get("/api-keys")
