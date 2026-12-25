@@ -16,6 +16,13 @@
     background-color: #4f46e5;
     color: #ffffff;
   }
+
+  /* High-contrast text selection inside solid indigo user chat bubbles */
+  .bg-indigo-600::selection,
+  .bg-indigo-600 *::selection {
+    background-color: rgba(255, 255, 255, 0.92);
+    color: #1e1b4b;
+  }
 }
 
 /* Subtle refined scrollbars */
@@ -385,6 +392,11 @@ html.light input::selection,
 html.light textarea::selection {
   background-color: #c7d2fe;
   color: #0f172a;
+}
+html.light .bg-indigo-600::selection,
+html.light .bg-indigo-600 *::selection {
+  background-color: rgba(255, 255, 255, 0.92);
+  color: #1e1b4b;
 }
 
 /* Modal overlay softer in light mode */

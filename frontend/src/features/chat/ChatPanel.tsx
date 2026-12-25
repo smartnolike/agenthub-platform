@@ -1211,7 +1211,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
               const isUser = msg.role === "user";
               const stepsOpen = Boolean(expandedSteps[msg.id]);
               return (
-                <div key={msg.id} className={`flex gap-3.5 ${isUser ? "justify-end" : "justify-start"}`}>
+                <div key={msg.id} className={`group flex gap-3.5 ${isUser ? "justify-end" : "justify-start"}`}>
                   {!isUser && (
                     <div className="w-8 h-8 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0 mt-0.5">
                       <Bot className="w-4 h-4" />
@@ -1304,6 +1304,33 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                       ) : null}
                       {msg.streaming && <span className="inline-block w-1.5 h-4 ml-1 bg-indigo-400 animate-pulse align-middle" />}
                     </div>
+
+                    {isUser && msg.content && (
+                      <div className="flex justify-end px-1 text-[11px] text-zinc-500">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyMessage(msg.id, msg.content)}
+                          className={`inline-flex items-center gap-1 transition ${
+                            copiedMsgId === msg.id
+                              ? "opacity-100 text-emerald-400"
+                              : "opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-zinc-100"
+                          }`}
+                          title={tr("复制消息", "Copy message")}
+                        >
+                          {copiedMsgId === msg.id ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span>{tr("已复制", "Copied")}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>{tr("复制", "Copy")}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
 
                     {/* Published Sandbox Artifacts */}
                     {!isUser && msg.artifacts && msg.artifacts.length > 0 && (
