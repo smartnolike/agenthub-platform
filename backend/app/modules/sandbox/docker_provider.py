@@ -1,10 +1,34 @@
 import asyncio
-import base64
+import shlex
+import subprocess
 import time
 
 from app.core.database import new_uuid
 from app.core.exceptions import AppError
 from app.modules.sandbox.spi import ExecResult, SandboxHandle, SandboxSpec
+
+
+def _run_docker_sync(
+    args: list[str],
+    *,
+    input_bytes: bytes | None = None,
+    timeout_s: int | None = 60,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run docker CLI synchronously inside a worker thread (cross-platform: works on Windows SelectorEventLoop)."""
+    try:
+        return subprocess.run(
+            ["docker", *args],
+            input=input_bytes,
+            capture_output=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise AppError(
+            "SANDBOX_UNAVAILABLE",
+            "Docker CLI ('docker') not found in PATH. Ensure Docker Desktop is installed and running.",
+            503,
+        ) from exc
 
 
 class DockerSandboxProvider:
@@ -15,8 +39,7 @@ class DockerSandboxProvider:
     async def acquire(self, spec: SandboxSpec) -> SandboxHandle:
         session_id = str(new_uuid())
         container_name = f"aghub-sbx-{session_id[:12]}"
-        cmd = [
-            "docker",
+        args = [
             "run",
             "-d",
             "--rm",
@@ -37,57 +60,60 @@ class DockerSandboxProvider:
             "-c",
             "mkdir -p /workspace && sleep 3600",
         ]
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-        )
-        stdout, stderr = await proc.communicate()
+        try:
+            proc = await asyncio.to_thread(_run_docker_sync, args, timeout_s=120)
+        except subprocess.TimeoutExpired as exc:
+            raise AppError(
+                "SANDBOX_UNAVAILABLE",
+                f"Docker sandbox start timed out (image '{spec.image}' may still be pulling)",
+                503,
+            ) from exc
         if proc.returncode != 0:
-            raise AppError("SANDBOX_UNAVAILABLE", f"Docker sandbox start failed: {stderr.decode()}", 503)
-        container_id = stdout.decode().strip()
+            err_text = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise AppError("SANDBOX_UNAVAILABLE", f"Docker sandbox start failed: {err_text}", 503)
+        container_id = proc.stdout.decode("utf-8", errors="replace").strip()
         return SandboxHandle(session_id=session_id, provider=self.provider_name, external_ref=container_id)
 
     async def exec(self, handle: SandboxHandle, command: str, timeout_s: int = 60, cwd: str = "/workspace") -> ExecResult:
         t0 = time.monotonic()
-        proc = await asyncio.create_subprocess_exec(
-            "docker",
-            "exec",
-            "-w",
-            cwd,
-            handle.external_ref,
-            "sh",
-            "-c",
-            command,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        args = ["exec", "-w", cwd, handle.external_ref, "sh", "-c", command]
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except TimeoutError:
-            proc.kill()
+            proc = await asyncio.to_thread(_run_docker_sync, args, timeout_s=timeout_s)
+        except subprocess.TimeoutExpired:
             return ExecResult(exit_code=124, stdout="", stderr="Command timed out", duration_ms=timeout_s * 1000)
         elapsed = int((time.monotonic() - t0) * 1000)
         return ExecResult(
             exit_code=proc.returncode or 0,
-            stdout=stdout.decode("utf-8", errors="replace")[:32000],
-            stderr=stderr.decode("utf-8", errors="replace")[:16000],
+            stdout=proc.stdout.decode("utf-8", errors="replace")[:32000],
+            stderr=proc.stderr.decode("utf-8", errors="replace")[:16000],
             duration_ms=elapsed,
         )
 
     async def write_file(self, handle: SandboxHandle, path: str, content: bytes) -> None:
-        b64 = base64.b64encode(content).decode("ascii")
-        cmd = f"mkdir -p \"$(dirname '{path}')\" && printf '%s' '{b64}' | base64 -d > '{path}'"
-        res = await self.exec(handle, cmd, timeout_s=15)
-        if res.exit_code != 0:
-            raise AppError("SANDBOX_UNAVAILABLE", f"Failed to write file in docker sandbox: {res.stderr}", 503)
+        quoted = shlex.quote(path)
+        shell_cmd = f"mkdir -p \"$(dirname {quoted})\" && cat > {quoted}"
+        args = ["exec", "-i", handle.external_ref, "sh", "-c", shell_cmd]
+        try:
+            proc = await asyncio.to_thread(_run_docker_sync, args, input_bytes=content, timeout_s=30)
+        except subprocess.TimeoutExpired as exc:
+            raise AppError("SANDBOX_UNAVAILABLE", f"Timed out writing file '{path}' in docker sandbox", 503) from exc
+        if proc.returncode != 0:
+            err_text = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise AppError("SANDBOX_UNAVAILABLE", f"Failed to write file in docker sandbox: {err_text}", 503)
 
     async def read_file(self, handle: SandboxHandle, path: str) -> bytes:
-        res = await self.exec(handle, f"base64 '{path}'", timeout_s=15)
-        if res.exit_code != 0:
-            raise AppError("RESOURCE_NOT_FOUND", f"Failed to read file {path}: {res.stderr}", 404)
-        return base64.b64decode(res.stdout.strip())
+        args = ["exec", handle.external_ref, "cat", "--", path]
+        try:
+            proc = await asyncio.to_thread(_run_docker_sync, args, timeout_s=30)
+        except subprocess.TimeoutExpired as exc:
+            raise AppError("SANDBOX_UNAVAILABLE", f"Timed out reading file '{path}' from docker sandbox", 503) from exc
+        if proc.returncode != 0:
+            err_text = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise AppError("RESOURCE_NOT_FOUND", f"Failed to read file {path}: {err_text}", 404)
+        return proc.stdout
 
     async def release(self, handle: SandboxHandle) -> None:
-        proc = await asyncio.create_subprocess_exec(
-            "docker", "rm", "-f", handle.external_ref, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
-        )
-        await proc.communicate()
+        try:
+            await asyncio.to_thread(_run_docker_sync, ["rm", "-f", handle.external_ref], timeout_s=15)
+        except Exception:
+            pass

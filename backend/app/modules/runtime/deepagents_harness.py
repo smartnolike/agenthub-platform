@@ -1,4 +1,5 @@
 import io
+import logging
 import mimetypes
 import tarfile
 import time
@@ -14,6 +15,8 @@ from app.core.storage import get_storage
 from app.modules.runtime.checkpointer import get_checkpointer
 from app.modules.runtime.models import Artifact
 from app.modules.runtime.spi import AgentEvent, RunContext
+
+logger = logging.getLogger(__name__)
 
 _LC_ROLE_MAP = {
     "human": "user",
@@ -292,6 +295,7 @@ class DeepAgentsHarness:
 
                 # Auto-sync executable scripts/ from progressive skill archive into Sandbox if enabled
                 synced_scripts: list[str] = []
+                sync_error: str | None = None
                 if ctx.sandbox_manager is not None and item.get("artifact_uri"):
                     try:
                         raw = await get_storage().get_bytes(item["artifact_uri"])
@@ -311,8 +315,9 @@ class DeepAgentsHarness:
                                     dest = f"/skills/{slug}/{member.name.lstrip('/')}"
                                     await ctx.sandbox_manager.provider.write_file(handle, dest, fobj.read())
                                     synced_scripts.append(dest)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        sync_error = f"{type(exc).__name__}: {exc}"
+                        logger.exception("Failed to sync skill '%s' scripts into sandbox: %s", slug, exc)
 
                 if synced_scripts:
                     body += (
@@ -320,6 +325,8 @@ class DeepAgentsHarness:
                         "The following skill scripts are ready inside your sandbox:\n"
                         + "\n".join(f"- {p}" for p in synced_scripts)
                     )
+                elif sync_error:
+                    body += f"\n\n[Sandbox Script Sync Error]\nFailed to stage skill scripts into sandbox: {sync_error}"
                 return body
 
             async def _read_skill_file(slug: str, path: str) -> str:

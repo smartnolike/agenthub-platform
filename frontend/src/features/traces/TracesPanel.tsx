@@ -313,7 +313,13 @@ function AttributesGridCard({
   span: SpanNode;
   trace: any;
 }) {
-  const { dateLocale } = useI18n();
+  const { tr, dateLocale } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    setExpanded(false);
+  }, [span.id]);
+
   const mergedEntries: [string, any][] = [];
   const seen = new Set<string>();
 
@@ -337,16 +343,40 @@ function AttributesGridCard({
   if (trace?.thread_id) pushEntry("thread.id", trace.thread_id);
   if (trace?.agent_version_id) pushEntry("agent.version_id", trace.agent_version_id);
 
+  const COLLAPSE_LIMIT = 6;
+  const hasMore = mergedEntries.length > COLLAPSE_LIMIT;
+  const visibleEntries = expanded || !hasMore ? mergedEntries : mergedEntries.slice(0, COLLAPSE_LIMIT);
+  const hiddenCount = mergedEntries.length - COLLAPSE_LIMIT;
+
   return (
     <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-2.5">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-violet-400">
           Metadata & Attributes
         </span>
-        <span className="text-[10px] font-mono text-zinc-500">{mergedEntries.length} fields</span>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] font-mono text-zinc-500">{mergedEntries.length} fields</span>
+          {hasMore && (
+            <button
+              type="button"
+              onClick={() => setExpanded((prev) => !prev)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300 transition"
+            >
+              {expanded ? (
+                <>
+                  <ChevronDown className="w-3 h-3" /> {tr("收起", "Collapse")}
+                </>
+              ) : (
+                <>
+                  <ChevronRight className="w-3 h-3" /> {tr(`展开全部 (+${hiddenCount})`, `Show all (+${hiddenCount})`)}
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-        {mergedEntries.map(([k, v]) => (
+        {visibleEntries.map(([k, v]) => (
           <div key={k} className="bg-zinc-900/60 border border-zinc-800/70 rounded-lg px-2.5 py-1.5 text-xs">
             <div className="text-[10px] font-mono text-zinc-400 truncate" title={k}>{k}</div>
             {Array.isArray(v) ? (
@@ -368,6 +398,15 @@ function AttributesGridCard({
           </div>
         ))}
       </div>
+      {hasMore && !expanded && (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="w-full py-1.5 rounded-lg bg-zinc-900/70 hover:bg-zinc-800/70 border border-zinc-800/80 text-[11px] text-zinc-400 hover:text-zinc-200 transition"
+        >
+          {tr(`展开其余 ${hiddenCount} 项属性`, `Show ${hiddenCount} more fields`)}
+        </button>
+      )}
     </div>
   );
 }
