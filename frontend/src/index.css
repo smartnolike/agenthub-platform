@@ -348,7 +348,20 @@ html.light .hover\:text-rose-400:hover {
   color: #e11d48 !important;
 }
 
-/* Keep white text inside solid brand / action buttons & hover-solid buttons (must stay after text-* rules) */
+/* Keep white text & solid hover backgrounds inside brand / action buttons (must stay after bg-* and text-* rules) */
+html.light .hover\:bg-indigo-600:hover {
+  background-color: #4f46e5 !important;
+  border-color: #4f46e5 !important;
+}
+html.light .hover\:bg-emerald-600:hover {
+  background-color: #059669 !important;
+  border-color: #059669 !important;
+}
+html.light .hover\:bg-rose-600:hover {
+  background-color: #e11d48 !important;
+  border-color: #e11d48 !important;
+}
+
 html.light .bg-indigo-600,
 html.light .bg-indigo-600 *,
 html.light .hover\:bg-indigo-600:hover,
