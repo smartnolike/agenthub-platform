@@ -713,6 +713,7 @@ async def stream_agent_run(
         progressive_skills=bundle.progressive_skills,
         resolved_tools=bundle.resolved_tools,
         sandbox_manager=sandbox_mgr,
+        harness_config=bundle.effective_harness_config,
     )
 
     async def event_generator():
@@ -1055,6 +1056,7 @@ async def resume_agent_run(
         progressive_skills=bundle.progressive_skills,
         resolved_tools=bundle.resolved_tools,
         sandbox_manager=sandbox_mgr,
+        harness_config=bundle.effective_harness_config,
     )
 
     resume_payload = {"decisions": normalized_decisions}

@@ -543,10 +543,17 @@ class DeepAgentsHarness:
 
     @staticmethod
     def _build_graph_config(ctx: RunContext) -> dict[str, Any]:
+        raw_limit = (ctx.harness_config or {}).get("recursion_limit", 40)
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            limit = 40
+        limit = max(10, min(250, limit))
         return {
+            "recursion_limit": limit,
             "configurable": {
                 "thread_id": f"{ctx.tenant_id}:{ctx.agent_id}:{ctx.thread_id}",
-            }
+            },
         }
 
     async def _execute_graph_stream(

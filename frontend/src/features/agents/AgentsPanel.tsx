@@ -212,6 +212,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
   const [editTab, setEditTab] = useState<"base" | "bindings">("base");
   const [ePrompt, setEPrompt] = useState("");
   const [eModelId, setEModelId] = useState("");
+  const [eRecursionLimit, setERecursionLimit] = useState<number>(40);
   const [eSandbox, setESandbox] = useState<SandboxPolicyState>(DEFAULT_SANDBOX);
   const [skillConfigs, setSkillConfigs] = useState<Record<string, { pinned_version_id: string | null }>>({});
   const [skillVersionsMap, setSkillVersionsMap] = useState<Record<string, any[]>>({});
@@ -342,6 +343,7 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
       setBindMcpQuery("");
       setEPrompt(detail.system_prompt || "");
       setEModelId(detail.default_model_id || "");
+      setERecursionLimit(Number(detail.harness_config?.recursion_limit) || 40);
       setESandbox({
         enabled: Boolean(detail.sandbox_policy?.enabled),
         provider: detail.sandbox_policy?.provider || "gke_agent_sandbox",
@@ -463,6 +465,10 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
             default_model_id: eModelId || null,
             system_prompt: ePrompt,
             sandbox_policy: eSandbox,
+            harness_config: {
+              ...(editAgent.harness_config || {}),
+              recursion_limit: Math.max(10, Math.min(250, Number(eRecursionLimit) || 40)),
+            },
           }),
         }),
         apiFetch(`/agents/${editAgent.id}/bindings/skills`, {
@@ -1512,20 +1518,38 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
 
           {editTab === "base" && (
             <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">{tr("默认逻辑模型", "Default Model")}</label>
-                <select
-                  className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-sm text-zinc-100 focus:outline-none"
-                  value={eModelId}
-                  onChange={(e) => setEModelId(e.target.value)}
-                >
-                  <option value="">{tr("未绑定（Dry-Run 模拟模式）", "Unbound (Dry-Run simulation)")}</option>
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.display_name} ({m.alias})
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">{tr("默认逻辑模型", "Default Model")}</label>
+                  <select
+                    className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-sm text-zinc-100 focus:outline-none"
+                    value={eModelId}
+                    onChange={(e) => setEModelId(e.target.value)}
+                  >
+                    <option value="">{tr("未绑定（Dry-Run 模拟模式）", "Unbound (Dry-Run simulation)")}</option>
+                    {models.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.display_name} ({m.alias})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    className="block text-xs font-medium text-zinc-400 mb-1.5"
+                    title={tr("LangGraph 单次运行最大图步数（每轮工具调用约占 2~3 步，范围 10~250）", "LangGraph max graph steps per run (~2–3 steps per tool call, range 10–250)")}
+                  >
+                    {tr("最大循环步数", "Max Loop Steps")}
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={250}
+                    className="w-full bg-zinc-950 border border-zinc-800 focus:border-indigo-500 rounded-xl px-3.5 py-2.5 text-sm font-mono text-zinc-100 focus:outline-none"
+                    value={eRecursionLimit}
+                    onChange={(e) => setERecursionLimit(Number(e.target.value))}
+                  />
+                </div>
               </div>
 
               <div>
