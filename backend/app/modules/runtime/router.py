@@ -83,6 +83,7 @@ class _McpExecutableTool:
             arguments=arguments,
             timeout_ms=self._server.timeout_ms,
             transport=self._server.transport,
+            allow_internal=(self._server.scope == "global"),
         )
 
 
@@ -145,15 +146,21 @@ async def _resolve_agent_bundle(
         if m_cfg and m_cfg.enabled and _is_visible_to_tenant(m_cfg, ctx.tenant_id):
             prov = await db.get(ModelProvider, m_cfg.provider_id)
             if prov and prov.enabled and _is_visible_to_tenant(prov, ctx.tenant_id):
-                sec = await decrypt_secret(db, prov.secret_id, ctx.tenant_id) if prov.secret_id else {}
+                sec = (
+                    await decrypt_secret(db, prov.secret_id, ctx.tenant_id, resource_scope=prov.scope)
+                    if prov.secret_id
+                    else {}
+                )
                 adapter = provider_registry.get(prov.provider_type)
+                extra_cfg = dict(prov.extra_config or {})
+                extra_cfg["_allow_adc"] = prov.scope == "global"
                 chat_model = adapter.build_langchain_model(
                     model_id=m_cfg.model_id,
                     base_url=prov.base_url,
                     secret=sec,
                     default_params=m_cfg.default_params,
                     extra_headers=prov.extra_headers,
-                    extra_config=prov.extra_config,
+                    extra_config=extra_cfg,
                     reasoning_effort=reasoning_effort,
                 )
                 model_binding = {
@@ -240,8 +247,14 @@ async def _resolve_agent_bundle(
             require_approval=bool(effective_require_approval),
         )
         if ct.tool_type == "http_api":
-            sec = await decrypt_secret(db, ct.secret_id, ctx.tenant_id) if ct.secret_id else {}
-            resolved_tools.append(HttpApiTool(spec, ct.execution_config, sec))
+            sec = (
+                await decrypt_secret(db, ct.secret_id, ctx.tenant_id, resource_scope=ct.scope)
+                if ct.secret_id
+                else {}
+            )
+            resolved_tools.append(
+                HttpApiTool(spec, ct.execution_config, sec, allow_internal_override=(ct.scope == "global"))
+            )
         elif ct.tool_type == "sandbox_script":
             resolved_tools.append(SandboxScriptTool(spec, ct.execution_config))
 
@@ -267,7 +280,11 @@ async def _resolve_agent_bundle(
         srv = await db.get(McpServer, uuid.UUID(me["mcp_server_id"]))
         if not srv or not srv.enabled or not _is_visible_to_tenant(srv, ctx.tenant_id):
             continue
-        sec = await decrypt_secret(db, srv.secret_id, ctx.tenant_id) if srv.secret_id else {}
+        sec = (
+            await decrypt_secret(db, srv.secret_id, ctx.tenant_id, resource_scope=srv.scope)
+            if srv.secret_id
+            else {}
+        )
         allowed = set(me["allowed_tools"]) if me.get("allowed_tools") is not None else None
         approval_set = set(me.get("approval_required_tools") or [])
         for tmeta in srv.cached_tools or []:
@@ -599,6 +616,14 @@ async def list_thread_artifacts(
     }
 
 
+_SAFE_INLINE_IMAGE_MIMES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+
+def _safe_disposition_filename(name: str) -> str:
+    cleaned = "".join(ch for ch in (name or "artifact.bin") if ch not in '\r\n"\\/' and ord(ch) >= 32)
+    return cleaned.strip() or "artifact.bin"
+
+
 @router.get("/artifacts/{artifact_id}/download")
 async def download_artifact(
     artifact_id: uuid.UUID,
@@ -609,11 +634,17 @@ async def download_artifact(
     if not art or art.tenant_id != ctx.tenant_id:
         raise AppError("RESOURCE_NOT_FOUND", "Artifact not found", 404)
     data = await get_storage().get_bytes(art.storage_uri)
-    disposition = "inline" if art.mime_type.startswith("image/") else "attachment"
+    mime = (art.mime_type or "application/octet-stream").split(";")[0].strip().lower()
+    disposition = "inline" if mime in _SAFE_INLINE_IMAGE_MIMES else "attachment"
+    safe_name = _safe_disposition_filename(art.filename)
     return Response(
         content=data,
-        media_type=art.mime_type,
-        headers={"Content-Disposition": f'{disposition}; filename="{art.filename}"'},
+        media_type=mime,
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
     )
 
 
@@ -621,7 +652,7 @@ async def download_artifact(
 async def stream_agent_run(
     agent_id: uuid.UUID,
     body: RunStreamRequest,
-    ctx: RequestContext = Depends(require_role("member")),
+    ctx: RequestContext = Depends(require_role("member", required_scope="agent:run")),
     db: AsyncSession = Depends(get_db),
 ):
     assert ctx.tenant_id is not None
@@ -693,7 +724,7 @@ async def stream_agent_run(
     await db.commit()
 
     sandbox_mgr = (
-        ThreadSandboxAccessor(db, ctx.tenant_id, thread.id, bundle.sandbox_policy)
+        ThreadSandboxAccessor(ctx.tenant_id, thread.id, bundle.sandbox_policy)
         if bundle.sandbox_policy.get("enabled")
         else None
     )
@@ -945,7 +976,7 @@ async def stream_agent_run(
 async def resume_agent_run(
     run_id: uuid.UUID,
     body: RunResumeRequest,
-    ctx: RequestContext = Depends(require_role("member")),
+    ctx: RequestContext = Depends(require_role("member", required_scope="agent:run")),
     db: AsyncSession = Depends(get_db),
 ):
     """Submit human approval decisions (approve / edit / reject) and resume an interrupted LangGraph run."""
@@ -1037,7 +1068,7 @@ async def resume_agent_run(
     )
 
     sandbox_mgr = (
-        ThreadSandboxAccessor(db, ctx.tenant_id, thread.id, bundle.sandbox_policy)
+        ThreadSandboxAccessor(ctx.tenant_id, thread.id, bundle.sandbox_policy)
         if bundle.sandbox_policy.get("enabled")
         else None
     )

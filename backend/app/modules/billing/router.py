@@ -47,7 +47,7 @@ async def get_quota(
 @router.put("/quota")
 async def update_quota(
     body: QuotaUpdate,
-    ctx: RequestContext = Depends(require_role("tenant_admin")),
+    ctx: RequestContext = Depends(require_role("platform_admin", allow_api_key=False)),
     db: AsyncSession = Depends(get_db),
 ):
     quota = await db.get(TenantQuota, ctx.tenant_id)

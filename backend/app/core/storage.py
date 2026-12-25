@@ -21,7 +21,7 @@ class LocalObjectStorage:
     def _resolve(self, key: str) -> Path:
         clean = key.lstrip("/")
         target = (self._root / clean).resolve()
-        if not str(target).startswith(str(self._root)):
+        if not target.is_relative_to(self._root):
             raise ValueError("Invalid storage key path traversal detected")
         return target
 

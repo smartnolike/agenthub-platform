@@ -8,7 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.exceptions import AppError
-from app.modules.iam.deps import RequestContext, decrypt_secret, require_role, resolve_scope_and_tenant
+from app.modules.iam.deps import (
+    RequestContext,
+    decrypt_secret,
+    require_role,
+    resolve_scope_and_tenant,
+    validate_secret_access,
+)
 from app.modules.models.models import ModelConfig, ModelProvider
 from app.modules.models.spi import provider_registry
 
@@ -105,6 +111,23 @@ async def create_provider(
 ):
     provider_registry.get(body.provider_type)
     scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
+    await validate_secret_access(
+        db,
+        body.secret_id,
+        resource_scope=scope,
+        resource_tenant_id=tenant_id,
+        ctx=ctx,
+    )
+    if body.provider_type == "vertex_ai":
+        project_id = (body.extra_config or {}).get("project_id") or (body.extra_config or {}).get("project")
+        if not project_id:
+            raise AppError("VALIDATION_ERROR", "Vertex AI provider requires extra_config.project_id", 422)
+        if scope == "tenant" and body.secret_id is None:
+            raise AppError(
+                "VALIDATION_ERROR",
+                "Tenant-scoped Vertex AI provider requires a Service Account JSON secret (ambient ADC is restricted to global providers)",
+                422,
+            )
     provider = ModelProvider(
         scope=scope,
         tenant_id=tenant_id,
@@ -143,6 +166,27 @@ async def update_provider(
     updates = body.model_dump(exclude_unset=True)
     if "provider_type" in updates and updates["provider_type"]:
         provider_registry.get(updates["provider_type"])
+    if "secret_id" in updates:
+        await validate_secret_access(
+            db,
+            updates["secret_id"],
+            resource_scope=provider.scope,
+            resource_tenant_id=provider.tenant_id,
+            ctx=ctx,
+        )
+    effective_type = updates.get("provider_type") or provider.provider_type
+    effective_extra = updates.get("extra_config") if "extra_config" in updates else (provider.extra_config or {})
+    effective_secret = updates.get("secret_id") if "secret_id" in updates else provider.secret_id
+    if effective_type == "vertex_ai":
+        project_id = (effective_extra or {}).get("project_id") or (effective_extra or {}).get("project")
+        if not project_id:
+            raise AppError("VALIDATION_ERROR", "Vertex AI provider requires extra_config.project_id", 422)
+        if provider.scope == "tenant" and effective_secret is None:
+            raise AppError(
+                "VALIDATION_ERROR",
+                "Tenant-scoped Vertex AI provider requires a Service Account JSON secret",
+                422,
+            )
     for field, val in updates.items():
         setattr(provider, field, val)
     await db.commit()
@@ -167,10 +211,19 @@ async def test_provider(
     provider = await db.get(ModelProvider, provider_id)
     if not provider or not provider.enabled or (provider.scope == "tenant" and provider.tenant_id != ctx.tenant_id):
         raise AppError("RESOURCE_NOT_FOUND", "Provider not found", 404)
-    secret = await decrypt_secret(db, provider.secret_id, ctx.tenant_id) if provider.secret_id else {}
+    secret = (
+        await decrypt_secret(db, provider.secret_id, ctx.tenant_id, resource_scope=provider.scope)
+        if provider.secret_id
+        else {}
+    )
     adapter = provider_registry.get(provider.provider_type)
+    extra_cfg = dict(provider.extra_config or {})
+    extra_cfg["_allow_adc"] = provider.scope == "global"
+    extra_cfg["_allow_internal"] = provider.scope == "global"
     try:
-        ok = await adapter.health_check(provider.base_url, secret, provider.extra_config)
+        ok = await adapter.health_check(provider.base_url, secret, extra_cfg)
+    except AppError:
+        raise
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": ok}

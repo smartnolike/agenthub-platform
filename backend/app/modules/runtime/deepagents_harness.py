@@ -1,6 +1,7 @@
 import io
 import logging
 import mimetypes
+import posixpath
 import tarfile
 import time
 import uuid
@@ -361,9 +362,32 @@ class DeepAgentsHarness:
                 return f"exit_code={res.exit_code}\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}"
 
             async def _publish_artifact(path: str, description: str = "") -> str:
+                raw_path = (path or "").strip()
+                if not raw_path:
+                    return "[Artifact Error] Path is required."
+                if not raw_path.startswith("/"):
+                    raw_path = f"/workspace/{raw_path}"
+                norm_path = posixpath.normpath(raw_path)
+                if not norm_path.startswith("/workspace/"):
+                    return f"[Artifact Error] Only files inside /workspace/ may be published (got '{path}')."
+
                 handle = await ctx.sandbox_manager.get_or_create()
-                raw_bytes = await ctx.sandbox_manager.provider.read_file(handle, path)
-                filename = Path(path).name or "artifact.bin"
+                # Verify realpath inside container does not escape /workspace via symlinks
+                rp_res = await ctx.sandbox_manager.provider.exec(
+                    handle,
+                    f"python3 -c \"import os,sys; print(os.path.realpath(sys.argv[1]))\" {norm_path!r}",
+                    timeout_s=10,
+                )
+                resolved_path = (rp_res.stdout or "").strip()
+                if rp_res.exit_code == 0 and resolved_path and not resolved_path.startswith("/workspace/"):
+                    return f"[Artifact Error] Symlink escapes /workspace boundary: '{path}'."
+
+                raw_bytes = await ctx.sandbox_manager.provider.read_file(handle, norm_path)
+                max_artifact_bytes = 25 * 1024 * 1024
+                if len(raw_bytes) > max_artifact_bytes:
+                    return f"[Artifact Error] Artifact exceeds 25 MB limit ({len(raw_bytes)} bytes)."
+
+                filename = Path(norm_path).name or "artifact.bin"
                 mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
                 art_id = new_uuid()
                 uri = await get_storage().put_bytes(

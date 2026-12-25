@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: agenthub-backend
+  labels:
+    app: agenthub-backend
 spec:
   replicas: {{ .Values.backend.replicas }}
   selector:
@@ -13,15 +15,23 @@ spec:
         app: agenthub-backend
     spec:
       serviceAccountName: agenthub-backend
+      terminationGracePeriodSeconds: {{ .Values.backend.terminationGracePeriodSeconds | default 120 }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if .Values.cloudSqlProxy.enabled }}
       initContainers:
-        {{- if .Values.cloudSqlProxy.enabled }}
-        # K8s 1.29+ Native Sidecar: stays alive for both db-migrate initContainer and main backend container
+        # K8s 1.29+ Native Sidecar: health-checked before backend starts
         - name: cloud-sql-proxy
           image: {{ .Values.cloudSqlProxy.image }}
           restartPolicy: Always
           args:
             - "--structured-logs"
             - "--port={{ .Values.cloudSqlProxy.port }}"
+            - "--health-check"
+            - "--http-port={{ .Values.cloudSqlProxy.healthPort | default 9801 }}"
+            - "--http-address=0.0.0.0"
             {{- if .Values.cloudSqlProxy.autoIamAuthn }}
             - "--auto-iam-authn"
             {{- end }}
@@ -29,8 +39,22 @@ spec:
             - "--private-ip"
             {{- end }}
             - {{ .Values.cloudSqlProxy.instanceConnectionName | quote }}
+          startupProbe:
+            httpGet:
+              path: /startup
+              port: {{ .Values.cloudSqlProxy.healthPort | default 9801 }}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /readiness
+              port: {{ .Values.cloudSqlProxy.healthPort | default 9801 }}
+            periodSeconds: 5
           securityContext:
             runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests:
               cpu: 100m
@@ -38,13 +62,7 @@ spec:
             limits:
               cpu: 500m
               memory: 512Mi
-        {{- end }}
-        - name: db-migrate
-          image: {{ .Values.backend.image }}
-          command: ["alembic", "upgrade", "head"]
-          envFrom:
-            - secretRef:
-                name: {{ .Values.existingSecretName }}
+      {{- end }}
       containers:
         - name: backend
           image: {{ .Values.backend.image }}
@@ -53,8 +71,12 @@ spec:
           env:
             - name: APP_ENV
               value: "production"
+            - name: CORS_ORIGINS
+              value: {{ .Values.backend.corsOrigins | quote }}
             - name: SANDBOX_PROVIDER
               value: {{ .Values.sandbox.provider | quote }}
+            - name: SANDBOX_SWEEPER_ENABLED
+              value: {{ .Values.backend.sandboxSweeperEnabled | quote }}
             - name: GKE_SANDBOX_NAMESPACE
               value: {{ .Values.sandbox.namespace | quote }}
             - name: GKE_SANDBOX_WARM_POOL
@@ -68,9 +90,15 @@ spec:
           envFrom:
             - secretRef:
                 name: {{ .Values.existingSecretName }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: {{ .Values.backend.port }}
             initialDelaySeconds: 5
             periodSeconds: 10

@@ -129,7 +129,9 @@ async def login(body: LoginRequest, response: Response, db: AsyncSession = Depen
         key="agenthub_refresh",
         value=refresh_token,
         httponly=True,
+        secure=settings.app_env != "development",
         samesite="lax",
+        path="/api/v1/auth",
         max_age=settings.refresh_token_expire_days * 86400,
     )
     return {"access_token": access_token, "token_type": "bearer"}
@@ -137,6 +139,7 @@ async def login(body: LoginRequest, response: Response, db: AsyncSession = Depen
 
 @router.post("/auth/refresh")
 async def refresh_token(
+    response: Response,
     agenthub_refresh: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ):
@@ -159,6 +162,22 @@ async def refresh_token(
     if not user or user.status != "active":
         raise AppError("AUTH_UNAUTHORIZED", "User disabled", 401)
 
+    # Rotate refresh token jti
+    settings = get_settings()
+    await redis.delete(f"refresh:{jti}")
+    new_jti = str(new_uuid())
+    new_refresh = create_refresh_token(str(user.id), new_jti)
+    await redis.set(f"refresh:{new_jti}", str(user.id), ex=settings.refresh_token_expire_days * 86400)
+    response.set_cookie(
+        key="agenthub_refresh",
+        value=new_refresh,
+        httponly=True,
+        secure=settings.app_env != "development",
+        samesite="lax",
+        path="/api/v1/auth",
+        max_age=settings.refresh_token_expire_days * 86400,
+    )
+
     access_token = create_access_token(str(user.id), {"is_platform_admin": user.is_platform_admin})
     return {"access_token": access_token, "token_type": "bearer"}
 
@@ -174,7 +193,7 @@ async def logout(response: Response, agenthub_refresh: str | None = Cookie(defau
                 await redis.delete(f"refresh:{jti}")
         except Exception:
             pass
-    response.delete_cookie("agenthub_refresh")
+    response.delete_cookie("agenthub_refresh", path="/api/v1/auth")
     return {"status": "ok"}
 
 
@@ -184,7 +203,14 @@ async def get_me(ctx: RequestContext = Depends(get_request_context), db: AsyncSe
     if not user:
         raise AppError("AUTH_UNAUTHORIZED", "User not found", 401)
 
-    if user.is_platform_admin:
+    if ctx.auth_type == "api_key":
+        tenant = await db.get(Tenant, ctx.tenant_id) if ctx.tenant_id else None
+        tenants = (
+            [{"id": str(tenant.id), "slug": tenant.slug, "name": tenant.name, "role": ctx.role}]
+            if tenant and tenant.status == "active"
+            else []
+        )
+    elif ctx.is_platform_admin:
         t_res = await db.execute(select(Tenant).where(Tenant.status == "active").order_by(Tenant.created_at))
         tenants = [{"id": str(t.id), "slug": t.slug, "name": t.name, "role": "platform_admin"} for t in t_res.scalars()]
     else:
@@ -200,7 +226,8 @@ async def get_me(ctx: RequestContext = Depends(get_request_context), db: AsyncSe
         "id": str(user.id),
         "email": user.email,
         "display_name": user.display_name,
-        "is_platform_admin": user.is_platform_admin,
+        "is_platform_admin": ctx.is_platform_admin,
+        "auth_type": ctx.auth_type,
         "tenants": tenants,
     }
 
@@ -541,7 +568,7 @@ async def sync_user_memberships(
 
 @router.get("/api-keys")
 async def list_api_keys(
-    ctx: RequestContext = Depends(require_role("developer")),
+    ctx: RequestContext = Depends(require_role("developer", allow_api_key=False)),
     db: AsyncSession = Depends(get_db),
 ):
     res = await db.execute(
@@ -565,7 +592,7 @@ async def list_api_keys(
 @router.post("/api-keys", status_code=201)
 async def create_api_key(
     body: ApiKeyCreate,
-    ctx: RequestContext = Depends(require_role("developer")),
+    ctx: RequestContext = Depends(require_role("developer", allow_api_key=False)),
     db: AsyncSession = Depends(get_db),
 ):
     plaintext, prefix, digest = generate_api_key()
@@ -593,7 +620,7 @@ async def create_api_key(
 @router.delete("/api-keys/{key_id}")
 async def revoke_api_key(
     key_id: uuid.UUID,
-    ctx: RequestContext = Depends(require_role("developer")),
+    ctx: RequestContext = Depends(require_role("developer", allow_api_key=False)),
     db: AsyncSession = Depends(get_db),
 ):
     res = await db.execute(select(ApiKey).where(ApiKey.id == key_id, ApiKey.tenant_id == ctx.tenant_id))
@@ -609,7 +636,7 @@ async def revoke_api_key(
 async def list_secrets(
     category: str | None = None,
     q: str | None = None,
-    ctx: RequestContext = Depends(require_role("developer")),
+    ctx: RequestContext = Depends(require_role("developer", allow_api_key=False)),
     db: AsyncSession = Depends(get_db),
 ):
     from sqlalchemy import func
@@ -619,7 +646,10 @@ async def list_secrets(
     from app.modules.skills.models import Skill
     from app.modules.tools.models import CustomTool
 
-    stmt = select(Secret).where(or_(Secret.scope == "global", Secret.tenant_id == ctx.tenant_id))
+    if ctx.is_platform_admin:
+        stmt = select(Secret).where(or_(Secret.scope == "global", Secret.tenant_id == ctx.tenant_id))
+    else:
+        stmt = select(Secret).where(Secret.scope == "tenant", Secret.tenant_id == ctx.tenant_id)
     if category:
         stmt = stmt.where(Secret.category == category)
     stmt = stmt.order_by(Secret.updated_at.desc())
@@ -667,7 +697,7 @@ async def list_secrets(
 @router.post("/secrets", status_code=201)
 async def create_secret(
     body: SecretCreate,
-    ctx: RequestContext = Depends(require_role("developer", require_tenant=False)),
+    ctx: RequestContext = Depends(require_role("developer", require_tenant=False, allow_api_key=False)),
     db: AsyncSession = Depends(get_db),
 ):
     scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
@@ -699,7 +729,7 @@ async def create_secret(
 async def update_secret(
     secret_id: uuid.UUID,
     body: SecretUpdate,
-    ctx: RequestContext = Depends(require_role("developer", require_tenant=False)),
+    ctx: RequestContext = Depends(require_role("developer", require_tenant=False, allow_api_key=False)),
     db: AsyncSession = Depends(get_db),
 ):
     secret = await db.get(Secret, secret_id)
@@ -739,7 +769,7 @@ async def update_secret(
 @router.delete("/secrets/{secret_id}")
 async def delete_secret(
     secret_id: uuid.UUID,
-    ctx: RequestContext = Depends(require_role("developer")),
+    ctx: RequestContext = Depends(require_role("developer", allow_api_key=False)),
     db: AsyncSession = Depends(get_db),
 ):
     secret = await db.get(Secret, secret_id)

@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     app_name: str = "AgentHub Platform"
     secret_key: str = "dev-jwt-secret-change-me-in-production-min-32-chars"
     vault_master_key: str = "dev-master-key-32-bytes-exact-len!"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    allow_internal_egress: bool = False
 
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
@@ -32,6 +34,7 @@ class Settings(BaseSettings):
     s3_bucket: str = "agenthub-artifacts"
 
     sandbox_provider: str = "docker"  # docker | gke_agent_sandbox
+    sandbox_sweeper_enabled: bool = True
     docker_sandbox_image: str = "python:3.12-slim"
     gke_sandbox_namespace: str = "agent-sandboxes"
     gke_sandbox_warm_pool: str = "python-std"

@@ -36,6 +36,12 @@ class InMemoryCache:
         self._data[key] = (str(cur), exp)
         return cur
 
+    async def decr(self, key: str) -> int:
+        cur = int(await self.get(key) or 0) - 1
+        exp = self._data.get(key, (None, None))[1]
+        self._data[key] = (str(cur), exp)
+        return cur
+
     async def incrbyfloat(self, key: str, amount: float) -> float:
         cur = float(await self.get(key) or 0.0) + amount
         exp = self._data.get(key, (None, None))[1]

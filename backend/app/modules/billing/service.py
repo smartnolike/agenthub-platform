@@ -86,10 +86,8 @@ async def release_concurrent_run_slot(tenant_id: uuid.UUID) -> None:
     redis = await get_redis()
     key = f"quota:concurrent_runs:{tenant_id}"
     try:
-        cur = int(await redis.get(key) or 0)
-        if cur > 1:
-            await redis.set(key, str(cur - 1), ex=600)
-        else:
+        remaining = await redis.decr(key)
+        if remaining <= 0:
             await redis.delete(key)
     except Exception:
         pass
@@ -159,6 +157,8 @@ async def record_usage_and_cost(
 
     await db.commit()
 
+    # Overwrite cached monthly spend with authoritative DB total and refresh TTL
+    # (avoids INCRBYFLOAT recreating an expired key from 0 without expiry)
     redis = await get_redis()
-    await redis.incrbyfloat(f"quota:spend:{tenant_id}:{month}", float(total_cost))
+    await redis.set(f"quota:spend:{tenant_id}:{month}", str(rollup.total_cost_usd), ex=3600)
     return total_cost

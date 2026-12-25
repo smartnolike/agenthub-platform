@@ -8,7 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.exceptions import AppError
-from app.modules.iam.deps import RequestContext, decrypt_secret, require_role, resolve_scope_and_tenant
+from app.modules.iam.deps import (
+    RequestContext,
+    decrypt_secret,
+    require_role,
+    resolve_scope_and_tenant,
+    validate_secret_access,
+)
 from app.modules.tools.models import CustomTool
 from app.modules.tools.spi import HttpApiTool, ToolSpec
 
@@ -90,6 +96,16 @@ async def create_tool(
     db: AsyncSession = Depends(get_db),
 ):
     scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
+    await validate_secret_access(
+        db,
+        body.secret_id,
+        resource_scope=scope,
+        resource_tenant_id=tenant_id,
+        ctx=ctx,
+    )
+    exec_cfg = dict(body.execution_config or {})
+    if exec_cfg.get("allow_internal_hosts") and not ctx.is_platform_admin:
+        raise AppError("RBAC_DENIED", "Only platform_admin can enable allow_internal_hosts", 403)
     tool = CustomTool(
         scope=scope,
         tenant_id=tenant_id,
@@ -98,7 +114,7 @@ async def create_tool(
         description=body.description,
         tool_type=body.tool_type,
         input_schema=body.input_schema,
-        execution_config=body.execution_config,
+        execution_config=exec_cfg,
         secret_id=body.secret_id,
         require_approval=body.require_approval,
         created_by=ctx.user_id,
@@ -123,7 +139,19 @@ async def update_tool(
     if tool.scope == "tenant" and tool.tenant_id != ctx.tenant_id and not ctx.is_platform_admin:
         raise AppError("TENANT_FORBIDDEN", "Tool belongs to another tenant", 403)
 
-    for field, val in body.model_dump(exclude_unset=True).items():
+    updates = body.model_dump(exclude_unset=True)
+    if "secret_id" in updates:
+        await validate_secret_access(
+            db,
+            updates["secret_id"],
+            resource_scope=tool.scope,
+            resource_tenant_id=tool.tenant_id,
+            ctx=ctx,
+        )
+    if "execution_config" in updates and isinstance(updates["execution_config"], dict):
+        if updates["execution_config"].get("allow_internal_hosts") and not ctx.is_platform_admin:
+            raise AppError("RBAC_DENIED", "Only platform_admin can enable allow_internal_hosts", 403)
+    for field, val in updates.items():
         setattr(tool, field, val)
     await db.commit()
     return _serialize_tool(tool)
@@ -140,7 +168,11 @@ async def test_tool(
     if not tool or not tool.enabled or (tool.scope == "tenant" and tool.tenant_id != ctx.tenant_id):
         raise AppError("RESOURCE_NOT_FOUND", "Tool not found", 404)
     if tool.tool_type == "http_api":
-        secret = await decrypt_secret(db, tool.secret_id, ctx.tenant_id) if tool.secret_id else {}
+        secret = (
+            await decrypt_secret(db, tool.secret_id, ctx.tenant_id, resource_scope=tool.scope)
+            if tool.secret_id
+            else {}
+        )
         spec = ToolSpec(
             name=tool.name,
             description=tool.description,
@@ -148,7 +180,12 @@ async def test_tool(
             tool_type=tool.tool_type,
             source_id=str(tool.id),
         )
-        result = await HttpApiTool(spec, tool.execution_config, secret).invoke(body.arguments, ctx=None)
+        result = await HttpApiTool(
+            spec,
+            tool.execution_config,
+            secret,
+            allow_internal_override=(tool.scope == "global"),
+        ).invoke(body.arguments, ctx=None)
         return {"ok": True, "result": result}
     return {"ok": True, "message": f"Tool type '{tool.tool_type}' validated; invoke inside agent runtime."}
 

@@ -2,7 +2,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select
+from fastapi.responses import JSONResponse
+from sqlalchemy import select, text
 
 import app.core.all_models  # noqa: F401
 from app.core.config import get_settings
@@ -58,17 +59,31 @@ async def _bootstrap_initial_data() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    settings = get_settings()
+    if settings.app_env != "development":
+        if (
+            "dev-jwt-secret" in settings.secret_key
+            or len(settings.secret_key) < 32
+            or "dev-master-key" in settings.vault_master_key
+            or len(settings.vault_master_key) < 32
+        ):
+            raise RuntimeError(
+                "Refusing to start in non-development mode with default or short SECRET_KEY / VAULT_MASTER_KEY. "
+                "Please configure strong >=32-char secrets via environment variables."
+            )
+
     harness_registry.register(DeepAgentsHarness())
     trace_collector.start()
 
-    if get_settings().app_env == "development":
+    if settings.app_env == "development":
         engine = get_engine()
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         await _bootstrap_initial_data()
 
     await init_checkpointer()
-    sandbox_sweeper.start()
+    if settings.sandbox_sweeper_enabled:
+        sandbox_sweeper.start()
 
     yield
     await sandbox_sweeper.stop()
@@ -80,9 +95,10 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
+    allowed_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -112,6 +128,31 @@ def create_app() -> FastAPI:
     @app.get("/healthz")
     async def healthz():
         return {"status": "ok", "harnesses": harness_registry.list_types()}
+
+    @app.get("/readyz")
+    async def readyz():
+        checks: dict[str, str] = {}
+        try:
+            async with get_session_factory()() as db:
+                await db.execute(text("SELECT 1"))
+            checks["database"] = "ok"
+        except Exception as exc:
+            checks["database"] = f"error: {type(exc).__name__}"
+            return JSONResponse(status_code=503, content={"status": "not_ready", "checks": checks})
+
+        try:
+            from app.core.redis import InMemoryCache, get_redis
+
+            redis_client = await get_redis()
+            if isinstance(redis_client, InMemoryCache):
+                checks["redis"] = "in_memory_fallback"
+            else:
+                await redis_client.ping()
+                checks["redis"] = "ok"
+        except Exception as exc:
+            checks["redis"] = f"degraded: {type(exc).__name__}"
+
+        return {"status": "ready", "checks": checks}
 
     return app
 

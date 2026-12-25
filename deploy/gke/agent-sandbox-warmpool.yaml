@@ -1,7 +1,8 @@
 # Production GKE Agent Sandbox (kubernetes-sigs/agent-sandbox) Manifest
 # Prerequisites:
 #   1. GKE cluster with gVisor (GKE Sandbox) node pool enabled
-#   2. agent-sandbox controller installed in cluster
+#   2. kubernetes-sigs/agent-sandbox controller + sandbox-router installed in cluster
+#   3. Replace sandbox image with your built sandbox-runtime image exposing /exec on port 8080
 ---
 apiVersion: v1
 kind: Namespace
@@ -28,6 +29,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: sandbox
           image: python:3.12-slim
@@ -54,19 +57,46 @@ spec:
   sandboxTemplateRef:
     name: python-std
 ---
-# Strict NetworkPolicy: block GCP Metadata Server (169.254.169.254) and internal cluster subnets
+# Strict NetworkPolicy:
+# - Default-deny Ingress except from sandbox-router / agenthub-backend
+# - Split kube-dns Egress (UDP/TCP 53 to kube-system) from RFC1918-blocking HTTPS Egress
+#   so DNS resolution works while blocking GCP Metadata (169.254.169.254) and internal cluster subnets.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: sandbox-egress-guard
+  name: sandbox-network-guard
   namespace: agent-sandboxes
 spec:
   podSelector:
     matchLabels:
       app: agenthub-sandbox
   policyTypes:
+    - Ingress
     - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: sandbox-router
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app: agenthub-backend
+      ports:
+        - protocol: TCP
+          port: 8080
   egress:
+    # 1. Allow DNS resolution via kube-dns in kube-system
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2. Allow public HTTPS egress only; block GCP Metadata and RFC1918 / CGNAT private ranges
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -75,8 +105,7 @@ spec:
               - 10.0.0.0/8
               - 172.16.0.0/12
               - 192.168.0.0/16
+              - 100.64.0.0/10
       ports:
         - protocol: TCP
           port: 443
-        - protocol: UDP
-          port: 53

@@ -8,7 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db, utcnow
 from app.core.exceptions import AppError
 from app.modules.agents.models import Agent, AgentMcpBinding
-from app.modules.iam.deps import RequestContext, decrypt_secret, require_role, resolve_scope_and_tenant
+from app.modules.iam.deps import (
+    RequestContext,
+    decrypt_secret,
+    require_role,
+    resolve_scope_and_tenant,
+    validate_secret_access,
+)
 from app.modules.mcp.client import discover_mcp_tools
 from app.modules.mcp.models import McpServer
 
@@ -137,6 +143,13 @@ async def create_mcp_server(
     db: AsyncSession = Depends(get_db),
 ):
     scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
+    await validate_secret_access(
+        db,
+        body.secret_id,
+        resource_scope=scope,
+        resource_tenant_id=tenant_id,
+        ctx=ctx,
+    )
     server = McpServer(
         scope=scope,
         tenant_id=tenant_id,
@@ -171,6 +184,14 @@ async def update_mcp_server(
         raise AppError("TENANT_FORBIDDEN", "MCP server belongs to another tenant", 403)
 
     updates = body.model_dump(exclude_unset=True)
+    if "secret_id" in updates:
+        await validate_secret_access(
+            db,
+            updates["secret_id"],
+            resource_scope=server.scope,
+            resource_tenant_id=server.tenant_id,
+            ctx=ctx,
+        )
     for field, val in updates.items():
         setattr(server, field, val)
     if "endpoint_url" in updates or "transport" in updates or "auth_type" in updates or "secret_id" in updates:
@@ -190,7 +211,11 @@ async def sync_mcp_server(
         raise AppError("RESOURCE_NOT_FOUND", "MCP server not found", 404)
     if server.scope == "global" and not ctx.is_platform_admin:
         raise AppError("RBAC_DENIED", "Only platform_admin can sync global MCP server", 403)
-    secret = await decrypt_secret(db, server.secret_id, ctx.tenant_id) if server.secret_id else {}
+    secret = (
+        await decrypt_secret(db, server.secret_id, ctx.tenant_id, resource_scope=server.scope)
+        if server.secret_id
+        else {}
+    )
     tools = await discover_mcp_tools(
         server.endpoint_url or "",
         server.transport,
@@ -198,6 +223,7 @@ async def sync_mcp_server(
         server.auth_config,
         secret,
         server.timeout_ms,
+        allow_internal=(server.scope == "global"),
     )
     server.cached_tools = tools
     server.last_synced_at = utcnow()

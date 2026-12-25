@@ -12,7 +12,13 @@ from app.core.database import get_db, utcnow
 from app.core.exceptions import AppError
 from app.core.storage import get_storage
 from app.modules.agents.models import Agent, AgentSkillBinding
-from app.modules.iam.deps import RequestContext, decrypt_secret, require_role, resolve_scope_and_tenant
+from app.modules.iam.deps import (
+    RequestContext,
+    decrypt_secret,
+    require_role,
+    resolve_scope_and_tenant,
+    validate_secret_access,
+)
 from app.modules.skills.models import Skill, SkillVersion
 from app.modules.skills.parser import (
     discover_skills_in_github_repo,
@@ -146,7 +152,14 @@ async def discover_github_skills(
     resolved_scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
     gh_token = None
     if body.github_secret_id:
-        sec = await decrypt_secret(db, body.github_secret_id, ctx.tenant_id)
+        await validate_secret_access(
+            db,
+            body.github_secret_id,
+            resource_scope=resolved_scope,
+            resource_tenant_id=tenant_id,
+            ctx=ctx,
+        )
+        sec = await decrypt_secret(db, body.github_secret_id, tenant_id, resource_scope=resolved_scope)
         gh_token = sec.get("token") or sec.get("api_key")
 
     discovered = await discover_skills_in_github_repo(
@@ -213,7 +226,14 @@ async def batch_sync_github_skills(
     resolved_scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
     gh_token = None
     if body.github_secret_id:
-        sec = await decrypt_secret(db, body.github_secret_id, ctx.tenant_id)
+        await validate_secret_access(
+            db,
+            body.github_secret_id,
+            resource_scope=resolved_scope,
+            resource_tenant_id=tenant_id,
+            ctx=ctx,
+        )
+        sec = await decrypt_secret(db, body.github_secret_id, tenant_id, resource_scope=resolved_scope)
         gh_token = sec.get("token") or sec.get("api_key")
 
     subpaths = [it.subpath.strip("/") for it in body.items]
@@ -473,7 +493,10 @@ async def upload_progressive_skill(
     db: AsyncSession = Depends(get_db),
 ):
     resolved_scope, tenant_id = resolve_scope_and_tenant(ctx, scope)
-    raw = await file.read()
+    max_upload_bytes = 10 * 1024 * 1024  # 10 MB upload cap
+    raw = await file.read(max_upload_bytes + 1)
+    if len(raw) > max_upload_bytes:
+        raise AppError("VALIDATION_ERROR", "Skill archive exceeds 10 MB upload limit", 413)
     files = extract_uploaded_archive(file.filename or "skill.zip", raw)
     skill_md_bytes = files.get("SKILL.md") or files.get("skill.md")
     if not skill_md_bytes:
@@ -534,7 +557,14 @@ async def import_skill_from_github(
     resolved_scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
     gh_token = None
     if body.github_secret_id:
-        sec = await decrypt_secret(db, body.github_secret_id, ctx.tenant_id)
+        await validate_secret_access(
+            db,
+            body.github_secret_id,
+            resource_scope=resolved_scope,
+            resource_tenant_id=tenant_id,
+            ctx=ctx,
+        )
+        sec = await decrypt_secret(db, body.github_secret_id, tenant_id, resource_scope=resolved_scope)
         gh_token = sec.get("token") or sec.get("api_key")
 
     files, commit_sha = await fetch_skill_from_github(
@@ -712,7 +742,7 @@ async def sync_skill_from_github(
 
     gh_token = None
     if skill.github_secret_id:
-        sec = await decrypt_secret(db, skill.github_secret_id, ctx.tenant_id)
+        sec = await decrypt_secret(db, skill.github_secret_id, skill.tenant_id, resource_scope=skill.scope)
         gh_token = sec.get("token") or sec.get("api_key")
 
     files, commit_sha = await fetch_skill_from_github(

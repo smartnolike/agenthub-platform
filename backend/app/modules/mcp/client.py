@@ -10,6 +10,7 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
 from app.core.exceptions import AppError
+from app.core.net import validate_outbound_url
 
 
 def _format_exc(exc: BaseException) -> str:
@@ -35,7 +36,10 @@ async def _open_mcp_session(
     transport: str,
     headers: dict[str, str],
     timeout_s: float,
+    *,
+    allow_internal: bool = False,
 ):
+    validate_outbound_url(endpoint_url, allow_internal=allow_internal)
     if transport == "streamable_http":
         http_client = create_mcp_http_client(
             headers=headers or None,
@@ -68,12 +72,14 @@ async def discover_mcp_tools(
     auth_config: dict[str, Any],
     secret: dict[str, Any],
     timeout_ms: int = 15000,
+    *,
+    allow_internal: bool = False,
 ) -> list[dict[str, Any]]:
     """Discover tools from a remote Streamable HTTP / SSE MCP server using official mcp SDK."""
     headers = build_mcp_headers(auth_type, auth_config, secret)
     timeout_s = max(5.0, timeout_ms / 1000.0)
     try:
-        async with _open_mcp_session(endpoint_url, transport, headers, timeout_s) as session:
+        async with _open_mcp_session(endpoint_url, transport, headers, timeout_s, allow_internal=allow_internal) as session:
             result = await session.list_tools()
             return [
                 {
@@ -100,12 +106,14 @@ async def call_mcp_tool(
     arguments: dict[str, Any],
     timeout_ms: int = 30000,
     transport: str = "streamable_http",
+    *,
+    allow_internal: bool = False,
 ) -> Any:
     """Invoke a remote MCP tool via official mcp SDK (handles initialize handshake & sessions)."""
     headers = build_mcp_headers(auth_type, auth_config, secret)
     timeout_s = max(5.0, timeout_ms / 1000.0)
     try:
-        async with _open_mcp_session(endpoint_url, transport, headers, timeout_s) as session:
+        async with _open_mcp_session(endpoint_url, transport, headers, timeout_s, allow_internal=allow_internal) as session:
             result = await session.call_tool(tool_name, arguments=arguments)
     except AppError:
         raise

@@ -71,24 +71,47 @@ def pack_files_to_tar_gz(files: dict[str, bytes]) -> tuple[bytes, str, list[dict
     return buf.getvalue(), hasher.hexdigest(), manifest
 
 
+_MAX_ARCHIVE_FILES = 100
+_MAX_EXTRACTED_BYTES = 25 * 1024 * 1024  # 25 MB decompressed cap (Zip Bomb protection)
+
+
 def extract_uploaded_archive(filename: str, raw_bytes: bytes) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
+    total_extracted = 0
     lower = filename.lower()
     if lower.endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
             for member in zf.infolist():
                 if member.is_dir():
                     continue
-                files[sanitize_rel_path(member.filename)] = zf.read(member)
+                if len(files) >= _MAX_ARCHIVE_FILES:
+                    raise AppError("SKILL_PARSE_ERROR", f"Skill archive exceeds max file count ({_MAX_ARCHIVE_FILES})", 422)
+                if member.file_size > _MAX_EXTRACTED_BYTES:
+                    raise AppError("SKILL_PARSE_ERROR", "Skill archive exceeds 25 MB decompressed size limit", 422)
+                data = zf.read(member)
+                total_extracted += len(data)
+                if total_extracted > _MAX_EXTRACTED_BYTES:
+                    raise AppError("SKILL_PARSE_ERROR", "Skill archive exceeds 25 MB decompressed size limit", 422)
+                files[sanitize_rel_path(member.filename)] = data
     elif lower.endswith((".tar.gz", ".tgz")):
         with tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:gz") as tf:
             for member in tf.getmembers():
                 if not member.isfile():
                     continue
+                if len(files) >= _MAX_ARCHIVE_FILES:
+                    raise AppError("SKILL_PARSE_ERROR", f"Skill archive exceeds max file count ({_MAX_ARCHIVE_FILES})", 422)
+                if member.size > _MAX_EXTRACTED_BYTES:
+                    raise AppError("SKILL_PARSE_ERROR", "Skill archive exceeds 25 MB decompressed size limit", 422)
                 extracted = tf.extractfile(member)
                 if extracted is not None:
-                    files[sanitize_rel_path(member.name)] = extracted.read()
+                    data = extracted.read(_MAX_EXTRACTED_BYTES - total_extracted + 1)
+                    total_extracted += len(data)
+                    if total_extracted > _MAX_EXTRACTED_BYTES:
+                        raise AppError("SKILL_PARSE_ERROR", "Skill archive exceeds 25 MB decompressed size limit", 422)
+                    files[sanitize_rel_path(member.name)] = data
     elif lower.endswith(".md"):
+        if len(raw_bytes) > _MAX_EXTRACTED_BYTES:
+            raise AppError("SKILL_PARSE_ERROR", "Skill file exceeds 25 MB size limit", 422)
         files["SKILL.md"] = raw_bytes
     else:
         raise AppError("SKILL_PARSE_ERROR", "Unsupported skill upload format (use .zip, .tar.gz, or .md)", 422)

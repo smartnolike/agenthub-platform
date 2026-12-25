@@ -15,7 +15,10 @@ from app.modules.agents.models import (
     AgentVersion,
 )
 from app.modules.iam.deps import RequestContext, require_role, resolve_scope_and_tenant
+from app.modules.mcp.models import McpServer
+from app.modules.models.models import ModelConfig
 from app.modules.skills.models import Skill
+from app.modules.tools.models import CustomTool
 
 router = APIRouter(prefix="/agents", tags=["Agent Hub"])
 
@@ -93,6 +96,24 @@ async def _get_writable_agent(db: AsyncSession, agent_id: uuid.UUID, ctx: Reques
     return agent
 
 
+def _assert_resource_bindable(
+    resource: object | None,
+    *,
+    label: str,
+    target_scope: str,
+    target_tenant_id: uuid.UUID | None,
+) -> None:
+    if resource is None or not getattr(resource, "enabled", True):
+        raise AppError("RESOURCE_NOT_FOUND", f"{label} not found or disabled", 404)
+    res_scope = getattr(resource, "scope", "tenant")
+    res_tenant = getattr(resource, "tenant_id", None)
+    if target_scope == "global":
+        if res_scope != "global":
+            raise AppError("VALIDATION_ERROR", f"Global agent can only bind global {label}", 422)
+    elif res_scope == "tenant" and res_tenant != target_tenant_id:
+        raise AppError("TENANT_FORBIDDEN", f"{label} belongs to another tenant", 403)
+
+
 @router.get("")
 async def list_agents(
     ctx: RequestContext = Depends(require_role("member")),
@@ -133,6 +154,9 @@ async def create_agent(
     db: AsyncSession = Depends(get_db),
 ):
     scope, tenant_id = resolve_scope_and_tenant(ctx, body.scope)
+    if body.default_model_id:
+        m_cfg = await db.get(ModelConfig, body.default_model_id)
+        _assert_resource_bindable(m_cfg, label="ModelConfig", target_scope=scope, target_tenant_id=tenant_id)
     agent = Agent(
         scope=scope,
         tenant_id=tenant_id,
@@ -221,7 +245,11 @@ async def update_agent(
     db: AsyncSession = Depends(get_db),
 ):
     agent = await _get_writable_agent(db, agent_id, ctx)
-    for field, val in body.model_dump(exclude_unset=True).items():
+    updates = body.model_dump(exclude_unset=True)
+    if "default_model_id" in updates and updates["default_model_id"]:
+        m_cfg = await db.get(ModelConfig, updates["default_model_id"])
+        _assert_resource_bindable(m_cfg, label="ModelConfig", target_scope=agent.scope, target_tenant_id=agent.tenant_id)
+    for field, val in updates.items():
         setattr(agent, field, val)
     await db.commit()
     return {"id": str(agent.id), "status": "updated"}
@@ -262,6 +290,45 @@ async def fork_agent(
         created_by=ctx.user_id,
     )
     db.add(forked)
+    await db.flush()
+
+    # Copy active skill, tool, and MCP bindings from source agent
+    for sb in (
+        await db.execute(select(AgentSkillBinding).where(AgentSkillBinding.agent_id == src.id, AgentSkillBinding.enabled.is_(True)))
+    ).scalars():
+        db.add(
+            AgentSkillBinding(
+                agent_id=forked.id,
+                skill_id=sb.skill_id,
+                pinned_version_id=sb.pinned_version_id,
+                priority=sb.priority,
+                enabled=sb.enabled,
+            )
+        )
+    for tb in (
+        await db.execute(select(AgentToolBinding).where(AgentToolBinding.agent_id == src.id, AgentToolBinding.enabled.is_(True)))
+    ).scalars():
+        db.add(
+            AgentToolBinding(
+                agent_id=forked.id,
+                custom_tool_id=tb.custom_tool_id,
+                require_approval_override=tb.require_approval_override,
+                enabled=tb.enabled,
+            )
+        )
+    for mb in (
+        await db.execute(select(AgentMcpBinding).where(AgentMcpBinding.agent_id == src.id, AgentMcpBinding.enabled.is_(True)))
+    ).scalars():
+        db.add(
+            AgentMcpBinding(
+                agent_id=forked.id,
+                mcp_server_id=mb.mcp_server_id,
+                allowed_tools=mb.allowed_tools,
+                approval_required_tools=list(mb.approval_required_tools or []),
+                enabled=mb.enabled,
+            )
+        )
+
     await db.commit()
     return {"id": str(forked.id), "slug": forked.slug, "forked_from_agent_id": str(src.id)}
 
@@ -274,6 +341,9 @@ async def set_skill_bindings(
     db: AsyncSession = Depends(get_db),
 ):
     agent = await _get_writable_agent(db, agent_id, ctx)
+    for item in items:
+        sk = await db.get(Skill, item.skill_id)
+        _assert_resource_bindable(sk, label="Skill", target_scope=agent.scope, target_tenant_id=agent.tenant_id)
     await db.execute(delete(AgentSkillBinding).where(AgentSkillBinding.agent_id == agent.id))
     for item in items:
         db.add(AgentSkillBinding(agent_id=agent.id, **item.model_dump()))
@@ -289,6 +359,9 @@ async def set_tool_bindings(
     db: AsyncSession = Depends(get_db),
 ):
     agent = await _get_writable_agent(db, agent_id, ctx)
+    for item in items:
+        ct = await db.get(CustomTool, item.custom_tool_id)
+        _assert_resource_bindable(ct, label="CustomTool", target_scope=agent.scope, target_tenant_id=agent.tenant_id)
     await db.execute(delete(AgentToolBinding).where(AgentToolBinding.agent_id == agent.id))
     for item in items:
         db.add(AgentToolBinding(agent_id=agent.id, **item.model_dump()))
@@ -304,6 +377,9 @@ async def set_mcp_bindings(
     db: AsyncSession = Depends(get_db),
 ):
     agent = await _get_writable_agent(db, agent_id, ctx)
+    for item in items:
+        srv = await db.get(McpServer, item.mcp_server_id)
+        _assert_resource_bindable(srv, label="McpServer", target_scope=agent.scope, target_tenant_id=agent.tenant_id)
     await db.execute(delete(AgentMcpBinding).where(AgentMcpBinding.agent_id == agent.id))
     for item in items:
         db.add(AgentMcpBinding(agent_id=agent.id, **item.model_dump()))

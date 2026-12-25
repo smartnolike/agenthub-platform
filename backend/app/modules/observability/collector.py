@@ -90,18 +90,27 @@ class AsyncTraceCollector:
 
                 raw_size = len(json.dumps({"in": in_payload, "out": out_payload}, default=str).encode("utf-8"))
                 if raw_size > MAX_INLINE_PAYLOAD_BYTES:
-                    oss_uri = await get_storage().put_bytes(
-                        f"traces/{item['trace_id']}/{item['span_id']}.json",
-                        json.dumps({"input": in_payload, "output": out_payload}, ensure_ascii=False, default=str).encode("utf-8"),
-                    )
-                    in_payload = {"_offloaded": True, "size_bytes": raw_size}
-                    out_payload = {"_offloaded": True, "size_bytes": raw_size}
+                    try:
+                        oss_uri = await get_storage().put_bytes(
+                            f"traces/{item['trace_id']}/{item['span_id']}.json",
+                            json.dumps({"input": in_payload, "output": out_payload}, ensure_ascii=False, default=str).encode("utf-8"),
+                        )
+                        in_payload = {"_offloaded": True, "size_bytes": raw_size}
+                        out_payload = {"_offloaded": True, "size_bytes": raw_size}
+                    except Exception as offload_exc:
+                        logger.warning("Trace payload S3 offload failed, falling back to truncated inline: %s", offload_exc)
+                        in_payload = {"_truncated": True, "size_bytes": raw_size}
+                        out_payload = {"_truncated": True, "size_bytes": raw_size}
 
                 input_tokens = int(item.get("input_tokens") or 0)
                 output_tokens = int(item.get("output_tokens") or 0)
                 cost = Decimal("0")
 
-                if item.get("span_type") == "llm_generation" and (input_tokens or output_tokens):
+                if (
+                    item.get("span_type") == "llm_generation"
+                    and item.get("provider_type") != "dry-run"
+                    and (input_tokens or output_tokens)
+                ):
                     cost = await record_usage_and_cost(
                         db,
                         tenant_id=uuid.UUID(item["tenant_id"]),

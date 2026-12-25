@@ -218,7 +218,9 @@ async def test_full_platform_vertical_slice(tmp_path, monkeypatch):
 
             summary = await client.get("/api/v1/billing/summary", headers=headers)
             assert summary.status_code == 200
-            assert summary.json()["total_requests"] >= 1
+            # Dry-run requests must not pollute real billing usage rollups
+            assert summary.json()["total_requests"] == 0
+            assert summary.json()["total_cost_usd"] == 0.0
 
             dash = await client.get("/api/v1/dashboard/overview?days=7", headers=headers)
             assert dash.status_code == 200

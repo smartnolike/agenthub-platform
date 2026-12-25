@@ -57,8 +57,8 @@ export default function App() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const [email, setEmail] = useState("admin@agenthub.local");
-  const [password, setPassword] = useState("Admin123!ChangeMe");
+  const [email, setEmail] = useState(import.meta.env.DEV ? "admin@agenthub.local" : "");
+  const [password, setPassword] = useState(import.meta.env.DEV ? "Admin123!ChangeMe" : "");
   const [error, setError] = useState("");
 
   function resetLocalSession(expiredMessage = "") {

@@ -4,7 +4,6 @@ import uuid
 from datetime import timedelta
 
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_session_factory, utcnow
@@ -26,82 +25,96 @@ def get_sandbox_provider(provider_name: str | None = None) -> SandboxProvider:
 
 
 class ThreadSandboxAccessor:
-    """Lazy-provisioning, thread-scoped sandbox accessor injected into RunContext."""
+    """Lazy-provisioning, thread-scoped sandbox accessor injected into RunContext.
 
-    def __init__(self, db: AsyncSession, tenant_id: uuid.UUID, thread_id: uuid.UUID, policy: dict):
-        self._db = db
+    Uses short-lived DB sessions guarded by an async lock so parallel tool calls
+    inside a streaming run never share a single request-scoped AsyncSession.
+    """
+
+    def __init__(self, tenant_id: uuid.UUID, thread_id: uuid.UUID, policy: dict):
         self._tenant_id = tenant_id
         self._thread_id = thread_id
         self._policy = policy
         self.provider: SandboxProvider = get_sandbox_provider(policy.get("provider"))
         self._handle: SandboxHandle | None = None
+        self._lock = asyncio.Lock()
 
     async def get_or_create(self) -> SandboxHandle:
         if self._handle is not None:
             return self._handle
 
-        res = await self._db.execute(
-            select(SandboxSession).where(
-                SandboxSession.thread_id == self._thread_id,
-                SandboxSession.status == "ready",
-            )
-        )
-        existing = res.scalar_one_or_none()
-        if existing:
-            existing.last_active_at = utcnow()
-            await self._db.commit()
-            self._handle = SandboxHandle(
-                session_id=str(existing.id),
-                provider=existing.provider,
-                external_ref=existing.external_ref,
-                endpoint_url=existing.endpoint_url or "",
-                k8s_namespace=existing.k8s_namespace,
-            )
-            return self._handle
+        async with self._lock:
+            if self._handle is not None:
+                return self._handle
 
-        # Enforce tenant max_sandboxes quota before acquiring a new sandbox
-        quota = await self._db.get(TenantQuota, self._tenant_id)
-        max_sbx = quota.max_sandboxes if quota else 5
-        active_count = (
-            await self._db.execute(
-                select(func.count(SandboxSession.id)).where(
-                    SandboxSession.tenant_id == self._tenant_id,
-                    SandboxSession.status.in_(["creating", "ready"]),
+            factory = get_session_factory()
+            async with factory() as db:
+                res = await db.execute(
+                    select(SandboxSession)
+                    .where(
+                        SandboxSession.thread_id == self._thread_id,
+                        SandboxSession.status == "ready",
+                    )
+                    .order_by(SandboxSession.last_active_at.desc())
+                    .limit(1)
                 )
-            )
-        ).scalar_one()
-        if active_count >= max_sbx:
-            raise AppError(
-                "QUOTA_EXCEEDED",
-                f"Active sandbox limit ({max_sbx}) reached for tenant",
-                429,
-                {"active_sandboxes": active_count, "max_sandboxes": max_sbx},
-            )
+                existing = res.scalar_one_or_none()
+                if existing:
+                    existing.last_active_at = utcnow()
+                    await db.commit()
+                    self._handle = SandboxHandle(
+                        session_id=str(existing.id),
+                        provider=existing.provider,
+                        external_ref=existing.external_ref,
+                        endpoint_url=existing.endpoint_url or "",
+                        k8s_namespace=existing.k8s_namespace,
+                    )
+                    return self._handle
 
-        spec = SandboxSpec(
-            tenant_id=str(self._tenant_id),
-            thread_id=str(self._thread_id),
-            image=self._policy.get("image", get_settings().docker_sandbox_image),
-            warm_pool=self._policy.get("warm_pool", get_settings().gke_sandbox_warm_pool),
-            ttl_seconds=int(self._policy.get("ttl_seconds", 900)),
-            network_egress=self._policy.get("network_egress", "restricted"),
-        )
-        handle = await self.provider.acquire(spec)
-        session = SandboxSession(
-            id=uuid.UUID(handle.session_id),
-            tenant_id=self._tenant_id,
-            thread_id=self._thread_id,
-            provider=handle.provider,
-            external_ref=handle.external_ref,
-            k8s_namespace=handle.k8s_namespace,
-            endpoint_url=handle.endpoint_url,
-            status="ready",
-            ttl_seconds=spec.ttl_seconds,
-        )
-        self._db.add(session)
-        await self._db.commit()
-        self._handle = handle
-        return handle
+                # Enforce tenant max_sandboxes quota before acquiring a new sandbox
+                quota = await db.get(TenantQuota, self._tenant_id)
+                max_sbx = quota.max_sandboxes if quota else 5
+                active_count = (
+                    await db.execute(
+                        select(func.count(SandboxSession.id)).where(
+                            SandboxSession.tenant_id == self._tenant_id,
+                            SandboxSession.status.in_(["creating", "ready"]),
+                        )
+                    )
+                ).scalar_one()
+                if active_count >= max_sbx:
+                    raise AppError(
+                        "QUOTA_EXCEEDED",
+                        f"Active sandbox limit ({max_sbx}) reached for tenant",
+                        429,
+                        {"active_sandboxes": active_count, "max_sandboxes": max_sbx},
+                    )
+
+            spec = SandboxSpec(
+                tenant_id=str(self._tenant_id),
+                thread_id=str(self._thread_id),
+                image=self._policy.get("image", get_settings().docker_sandbox_image),
+                warm_pool=self._policy.get("warm_pool", get_settings().gke_sandbox_warm_pool),
+                ttl_seconds=int(self._policy.get("ttl_seconds", 900)),
+                network_egress=self._policy.get("network_egress", "restricted"),
+            )
+            handle = await self.provider.acquire(spec)
+            async with factory() as db:
+                session = SandboxSession(
+                    id=uuid.UUID(handle.session_id),
+                    tenant_id=self._tenant_id,
+                    thread_id=self._thread_id,
+                    provider=handle.provider,
+                    external_ref=handle.external_ref,
+                    k8s_namespace=handle.k8s_namespace,
+                    endpoint_url=handle.endpoint_url,
+                    status="ready",
+                    ttl_seconds=spec.ttl_seconds,
+                )
+                db.add(session)
+                await db.commit()
+            self._handle = handle
+            return handle
 
 
 class SandboxSweeper:

@@ -1,13 +1,14 @@
-import ipaddress
 import json
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
-from urllib.parse import urlparse
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel
 
 from app.core.exceptions import AppError
+from app.core.net import validate_outbound_url
 
 
 class ToolSpec(BaseModel):
@@ -25,35 +26,26 @@ class ExecutableTool(Protocol):
     async def invoke(self, arguments: dict[str, Any], ctx: Any) -> Any: ...
 
 
-def _check_ssrf(url: str, allow_internal: bool = False) -> None:
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise AppError("VALIDATION_ERROR", f"Disallowed URL scheme: {parsed.scheme}", 422)
-    host = parsed.hostname or ""
-    # Always block cloud metadata endpoints
-    if host in ("169.254.169.254", "metadata.google.internal"):
-        raise AppError("RBAC_DENIED", "Access to cloud metadata endpoint is forbidden", 403)
-    if not allow_internal:
-        try:
-            ip = ipaddress.ip_address(host)
-            if ip.is_private or ip.is_loopback or ip.is_link_local:
-                raise AppError("RBAC_DENIED", f"Internal IP access blocked: {host}", 403)
-        except ValueError:
-            if host in ("localhost",):
-                raise AppError("RBAC_DENIED", "Localhost access blocked unless allow_internal_hosts is enabled", 403)
-
-
 class HttpApiTool:
-    def __init__(self, spec: ToolSpec, config: dict[str, Any], secret: dict[str, Any] | None = None):
+    def __init__(
+        self,
+        spec: ToolSpec,
+        config: dict[str, Any],
+        secret: dict[str, Any] | None = None,
+        *,
+        allow_internal_override: bool = False,
+    ):
         self.spec = spec
         self._config = config
         self._secret = secret or {}
+        self._allow_internal_override = allow_internal_override
 
     async def invoke(self, arguments: dict[str, Any], ctx: Any) -> Any:
         url = str(self._config.get("url", ""))
         for k, v in arguments.items():
-            url = url.replace(f"{{{k}}}", str(v))
-        _check_ssrf(url, allow_internal=bool(self._config.get("allow_internal_hosts", False)))
+            url = url.replace(f"{{{k}}}", quote(str(v), safe=""))
+        allow_internal = bool(self._allow_internal_override and self._config.get("allow_internal_hosts", False))
+        validate_outbound_url(url, allow_internal=allow_internal)
 
         method = str(self._config.get("method", "POST")).upper()
         headers = dict(self._config.get("headers_template") or {})
@@ -61,7 +53,7 @@ class HttpApiTool:
             headers["Authorization"] = f"Bearer {self._secret['api_key']}"
         timeout_s = float(self._config.get("timeout_ms", 15000)) / 1000.0
 
-        async with httpx.AsyncClient(timeout=timeout_s) as client:
+        async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False) as client:
             if method in ("GET", "DELETE"):
                 resp = await client.request(method, url, params=arguments, headers=headers)
             else:
@@ -89,9 +81,16 @@ class SandboxScriptTool:
             f"_res = {entrypoint}(**_args)\n"
             f"print(json.dumps(_res, ensure_ascii=False))\n"
         )
+        script_path = f"/tmp/_tool_{uuid.uuid4().hex}.py"
         handle = await ctx.sandbox_manager.get_or_create()
-        await ctx.sandbox_manager.provider.write_file(handle, "/workspace/_tool_run.py", wrapper.encode("utf-8"))
-        res = await ctx.sandbox_manager.provider.exec(handle, "python3 /workspace/_tool_run.py", timeout_s=60)
+        await ctx.sandbox_manager.provider.write_file(handle, script_path, wrapper.encode("utf-8"))
+        try:
+            res = await ctx.sandbox_manager.provider.exec(handle, f"python3 {script_path}", timeout_s=60)
+        finally:
+            try:
+                await ctx.sandbox_manager.provider.exec(handle, f"rm -f {script_path}", timeout_s=10)
+            except Exception:
+                pass
         return {"exit_code": res.exit_code, "stdout": res.stdout, "stderr": res.stderr}
 
 

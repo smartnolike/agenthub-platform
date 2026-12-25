@@ -35,10 +35,13 @@ class OpenAICompatibleAdapter:
     provider_type = "openai_compatible"
 
     async def health_check(self, base_url: str | None, secret: dict[str, Any], extra_config: dict[str, Any]) -> bool:
+        from app.core.net import validate_outbound_url
+
         url = (base_url or "https://api.openai.com/v1").rstrip("/") + "/models"
+        validate_outbound_url(url, allow_internal=bool((extra_config or {}).get("_allow_internal", False)))
         api_key = secret.get("api_key", "")
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             resp = await client.get(url, headers=headers)
             return resp.status_code < 400
 
@@ -48,7 +51,7 @@ class OpenAICompatibleAdapter:
         from langchain_openai import ChatOpenAI
 
         params = dict(default_params or {})
-        params.setdefault("stream_usage", True)
+        params["stream_usage"] = True
         if reasoning_effort and reasoning_effort != "off" and any(
             k in model_id.lower() for k in ("o1", "o3", "o4", "gpt-5", "reasoner")
         ):
@@ -142,6 +145,12 @@ class VertexAIAdapter:
         creds = self._build_credentials(secret)
         if creds is not None:
             return True
+        if not extra_config.get("_allow_adc", True):
+            raise AppError(
+                "VALIDATION_ERROR",
+                "Tenant-scoped Vertex AI provider requires a valid Service Account JSON secret",
+                422,
+            )
         # Fallback: verify GCP Application Default Credentials (e.g., GKE Workload Identity)
         import google.auth
 
@@ -154,8 +163,16 @@ class VertexAIAdapter:
         from langchain_google_genai import ChatGoogleGenerativeAI
 
         project = extra_config.get("project_id") or extra_config.get("project")
+        if not project:
+            raise AppError("VALIDATION_ERROR", "Vertex AI provider requires extra_config.project_id", 422)
         location = extra_config.get("location") or "us-central1"
         creds = self._build_credentials(secret)
+        if creds is None and not (extra_config or {}).get("_allow_adc", True):
+            raise AppError(
+                "VALIDATION_ERROR",
+                "Tenant-scoped Vertex AI provider requires a valid Service Account JSON secret",
+                422,
+            )
         kwargs: dict[str, Any] = {
             "model": model_id,
             "vertexai": True,

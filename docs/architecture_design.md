@@ -107,12 +107,13 @@ flowchart TD
   * Agent、Skill、MCP、Custom Tool、Model 与 Secret 均带有 `scope: "global" | "tenant"` 与 `tenant_id (nullable)`。
   * **读可见性**：租户可见资产 = `scope == 'global' AND enabled` $\cup$ `tenant_id == current_tenant`；若存在同名逻辑模型别名（如 `default-reasoning`），**租户级配置优先覆盖全局配置**。
   * **写权限红线**：所有 `scope == 'global'` 的全局共享资源**严格仅允许 `platform_admin` 创建、编辑、编排绑定、发布版本、回滚、GitHub 同步及删除**；普通租户管理员与开发者对全局资源只读可见，可通过 `Fork` 克隆为本租户私有副本后再行定制，前后端双重拦截。
-* **敏感凭据安全（Credential Vault）**：
+* **敏感凭据安全（Credential Vault）与安全基线**：
   * 模型 Provider API Key、MCP Bearer Token/OAuth Secret、GitHub Private Token 均使用 **信封加密（Envelope Encryption：AES-256-GCM + Master Key）** 存储，API 响应永远脱敏，仅在执行面内存按需解密。
+  * **严格的作用域隔离与出网防护**：非 `platform_admin` 不可列出或引用全局 Secret，租户资源严格禁止绑定或解密全局凭据；租户级 `vertex_ai` 必须提供独立 Service Account JSON Secret（禁止回退宿主机 ADC）；所有出网 HTTP（`HttpApiTool`、MCP、Model `/test`）统一经过 `core/net.py` 的 SSRF 校验（始终拦截云元数据与链路本地地址，非开发环境拦截内网/回环/CGNAT/IPv4-mapped IPv6）；API Key 强制按 `scopes` 映射最小角色并禁止调用 IAM/Secret 管理接口；Refresh Cookie 启用 `path=/api/v1/auth` + 非开发环境 `Secure` + 每次刷新轮换 `jti`；Artifact 下载仅对安全位图允许 `inline`（强制屏蔽 SVG 同源 XSS）并附加 `nosniff` + `CSP: default-src 'none'; sandbox`，`publish_artifact` 强制校验 `/workspace` 路径与软链边界及 25MB 体积上限；Skill 压缩包上传限制 10MB / 解压 25MB / 100 文件上限防 Zip Bomb；非开发环境启动时若检测到默认 `SECRET_KEY` / `VAULT_MASTER_KEY` 将直接拒绝启动，且 CORS 改为 `CORS_ORIGINS` 白名单配置。
 * **配额与计费双层机制**：
   1. **事前硬防线（Redis 实时控制 + 沙箱配额）**：
-     * 限流与并发：按租户限制 RPM、并发 Run 数（Redis 槽位计数 + 防死锁 TTL）以及最大同时存活 Sandbox 数。
-     * 预算熔断：维护租户当月已用费用缓存（`quota:spend:{tenant_id}:{yyyy-mm}`），当 `已用费用 >= 硬上限` 时直接拒绝新 Run；达到 80% 软上限时触发告警事件。
+     * 限流与并发：按租户限制 RPM、并发 Run 数（Redis 原子 `INCR`/`DECR` 槽位计数 + 防死锁 TTL）以及最大同时存活 Sandbox 数（`ThreadSandboxAccessor` 采用独立短会话 + `asyncio.Lock` 防并发共享请求 Session）；配额策略修改（`PUT /billing/quota`）严格限定 `platform_admin`。
+     * 预算熔断：维护租户当月已用费用缓存（`quota:spend:{tenant_id}:{yyyy-mm}`），每次数据库账单落库后以权威总额 `SET ... EX 3600` 覆写并续期（杜绝缓存过期后熔断失效），且 Dry-run 模拟流量不污染真实账单；当 `已用费用 >= 硬上限` 时直接拒绝新 Run；达到 80% 软上限时触发告警事件。
   2. **事后精确核算（PostgreSQL 账单流水）**：
      * 每次 `llm.generation` Span 结束时，根据 `ModelPricing`（输入/输出/缓存 Token 单价）计算精确成本，异步写入 `usage_ledger`（不可变账单流水表），并原子更新租户累计消费。
      * 支持按**租户 / 部门 / Agent / 模型 / 时间维度**导出分账报表。
@@ -319,7 +320,12 @@ erDiagram
 ### 技术栈总览
 * **后端**：Python 3.12+、FastAPI、Pydantic v2、SQLAlchemy 2.0 (Async) + Alembic、`deepagents` + LangGraph、httpx、ARQ / Taskiq（基于 Redis 的轻量异步 Worker）。
 * **前端**：Vite 5 + React 18 + TypeScript + Tailwind CSS 3（纯 SPA 静态打包，Nginx 托管，零多余 Node 进程）；内置三态外观主题（默认跟随系统 / 白天 / 暗黑，登录后侧边栏采用单图标循环切换，全站卡片/详情页/弹窗完整适配浅色与深色对比度）、全站中英双语（`zh` / `en`）Typed i18n 一键切换，以及基于 `HttpOnly` Refresh Cookie 的单飞自动静默续期客户端。
-* **数据与部署**：PostgreSQL 16 (`pgvector` 镜像)、Redis 7、RustFS (S3 兼容对象存储) / GCS、Docker Compose（本地与轻量私有化）/ Helm Chart（K8s & GKE Agent Sandbox，支持 **Cloud SQL Auth Proxy Native Sidecar + `--auto-iam-authn`** 配合 Workload Identity 实现零密码 IAM 连接 Cloud SQL）。
+* **数据与部署**：PostgreSQL 16 (`pgvector` 镜像)、Redis 7、RustFS (S3 兼容对象存储) / GCS、Docker Compose（本地与轻量私有化）/ Helm Chart（K8s & GKE Agent Sandbox）。生产 Helm 模板内置：
+  * **Cloud SQL Auth Proxy Native Sidecar + `--auto-iam-authn`**（带 `/startup` 与 `/readiness` 探针，零密码 IAM 连接 Cloud SQL）与独立的 `pre-install`/`pre-upgrade` Alembic 迁移 Job（避免多副本并发迁移竞态）；
+  * **GKE Ingress TLS（`ManagedCertificate` + `FrontendConfig` HTTPS 重定向）与 `BackendConfig`（`timeoutSec: 600` 防止 LB 在 30s 切断 SSE 长连接）**；
+  * **非 root 容器与安全上下文**：前端采用 `nginxinc/nginx-unprivileged:1.27-alpine`（监听 `8080`、`client_max_body_size 50m` 防 Skill 压缩包 413、安全响应头），后端提供 `/healthz` + `/readyz`（检测 DB 与 Redis 连通性）、`terminationGracePeriodSeconds: 120` 优雅排空 SSE、`python -m app.cli bootstrap-admin` 幂等生产初始化 CLI，以及 HPA / PDB 模板；
+  * **GKE Sandbox NetworkPolicy**：默认拒绝非 `sandbox-router`/`agenthub-backend` 的 Ingress，并将 `kube-system` DNS（UDP/TCP 53）与阻断 `169.254.169.254`/RFC1918/CGNAT 的公网 HTTPS Egress 拆分为独立规则，确保沙盒域名解析正常且隔离严密；
+  * **CI 护栏**：`.github/workflows/ci.yml` 自动执行后端 `ruff` + `pytest`（含多租户隔离与安全回归测试）、前端 `tsc -b && vite build` 以及 `helm lint`。
 
 ### 推荐目录结构
 
