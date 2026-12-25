@@ -23,6 +23,7 @@ import {
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  Paperclip,
   Pencil,
   Plus,
   Send,
@@ -577,6 +578,11 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
   const [runMode, setRunMode] = useState<"published" | "draft">("published");
 
   const [input, setInput] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<
+    Array<ArtifactItem & { preview_url?: string }>
+  >([]);
+  const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [sending, setSending] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
   const [error, setError] = useState("");
@@ -586,7 +592,81 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
   const [deleteTargetThread, setDeleteTargetThread] = useState<any | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  async function uploadFiles(fileList: FileList | File[]) {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    const remainingSlots = 5 - pendingAttachments.length;
+    if (remainingSlots <= 0) {
+      setError(tr("单条消息最多上传 5 个附件", "Maximum 5 attachments allowed per message"));
+      return;
+    }
+    const toUpload = incoming.slice(0, remainingSlots);
+    if (incoming.length > remainingSlots) {
+      setError(tr("单条消息最多上传 5 个附件，已截取前几个文件", "Maximum 5 attachments per message; extra files were skipped"));
+    } else {
+      setError("");
+    }
+
+    setUploadingAttachments(true);
+    try {
+      const uploaded: Array<ArtifactItem & { preview_url?: string }> = [];
+      for (const file of toUpload) {
+        if (file.size > 20 * 1024 * 1024) {
+          throw new Error(
+            tr(`文件「${file.name}」超过 20 MB 限制`, `File "${file.name}" exceeds the 20 MB limit`),
+          );
+        }
+        const fd = new FormData();
+        fd.append("file", file);
+        const resp = await apiRawFetch("/api/v1/attachments/upload", {
+          method: "POST",
+          body: fd,
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({ error: { message: resp.statusText } }));
+          throw new Error(err?.error?.message || `Upload failed (HTTP ${resp.status})`);
+        }
+        const meta: ArtifactItem = await resp.json();
+        const isImg = (meta.mime_type || "").startsWith("image/") && meta.mime_type !== "image/svg+xml";
+        uploaded.push({
+          ...meta,
+          preview_url: isImg ? URL.createObjectURL(file) : undefined,
+        });
+      }
+      setPendingAttachments((prev) => [...prev, ...uploaded]);
+    } catch (e: any) {
+      setError(e.message || tr("附件上传失败", "Attachment upload failed"));
+    } finally {
+      setUploadingAttachments(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  function removePendingAttachment(id: string) {
+    setPendingAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target?.preview_url) URL.revokeObjectURL(target.preview_url);
+      return prev.filter((a) => a.id !== id);
+    });
+  }
+
+  function handlePasteFiles(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(e.clipboardData?.items || []);
+    const files: File[] = [];
+    for (const item of items) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      uploadFiles(files);
+    }
+  }
 
   async function loadSidebar() {
     if (!tenantId) return;
@@ -806,16 +886,23 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
 
   async function handleSend() {
     const text = input.trim();
-    if (!text || !selectedAgentId || sending || pendingApproval) return;
+    if ((!text && pendingAttachments.length === 0) || !selectedAgentId || sending || uploadingAttachments || pendingApproval) {
+      return;
+    }
     setError("");
     setInput("");
+    const attachmentsToSend = pendingAttachments.map(({ preview_url: _p, ...rest }) => rest);
+    pendingAttachments.forEach((a) => {
+      if (a.preview_url) URL.revokeObjectURL(a.preview_url);
+    });
+    setPendingAttachments([]);
     setSending(true);
 
     const userMsgId = `local-u-${Date.now()}`;
     const asstMsgId = `local-a-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
-      { id: userMsgId, role: "user", content: text },
+      { id: userMsgId, role: "user", content: text, artifacts: attachmentsToSend },
       { id: asstMsgId, role: "assistant", content: "", steps: [], artifacts: [], streaming: true },
     ]);
 
@@ -834,7 +921,7 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
           mode: runMode,
           model_override: modelOverride || null,
           reasoning_effort: reasoningEffort,
-          input: { message: text },
+          input: { message: text, attachments: attachmentsToSend },
         }),
       });
 
@@ -1284,26 +1371,36 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                       );
                     })()}
 
-                    <div
-                      className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                        isUser
-                          ? "bg-indigo-600 text-white rounded-tr-sm shadow-md shadow-indigo-600/20 whitespace-pre-wrap"
-                          : "bg-zinc-900/90 border border-zinc-800 text-zinc-100 rounded-tl-sm"
-                      }`}
-                    >
-                      {isUser ? (
-                        msg.content
-                      ) : msg.content ? (
-                        <MarkdownMessage content={msg.content} />
-                      ) : msg.streaming ? (
-                        <span className="text-zinc-400">{tr("思考中...", "Thinking...")}</span>
-                      ) : pendingApproval ? (
-                        <span className="text-amber-300/90 text-xs">
-                          {tr("已暂停，等待下方人工审批确认后继续执行...", "Paused — awaiting your approval below to resume...")}
-                        </span>
-                      ) : null}
-                      {msg.streaming && <span className="inline-block w-1.5 h-4 ml-1 bg-indigo-400 animate-pulse align-middle" />}
-                    </div>
+                    {isUser && msg.artifacts && msg.artifacts.length > 0 && (
+                      <div className="space-y-1.5 pb-0.5">
+                        {msg.artifacts.map((art) => (
+                          <ArtifactCard key={art.id} item={art} />
+                        ))}
+                      </div>
+                    )}
+
+                    {(!isUser || msg.content) && (
+                      <div
+                        className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                          isUser
+                            ? "bg-indigo-600 text-white rounded-tr-sm shadow-md shadow-indigo-600/20 whitespace-pre-wrap"
+                            : "bg-zinc-900/90 border border-zinc-800 text-zinc-100 rounded-tl-sm"
+                        }`}
+                      >
+                        {isUser ? (
+                          msg.content
+                        ) : msg.content ? (
+                          <MarkdownMessage content={msg.content} />
+                        ) : msg.streaming ? (
+                          <span className="text-zinc-400">{tr("思考中...", "Thinking...")}</span>
+                        ) : pendingApproval ? (
+                          <span className="text-amber-300/90 text-xs">
+                            {tr("已暂停，等待下方人工审批确认后继续执行...", "Paused — awaiting your approval below to resume...")}
+                          </span>
+                        ) : null}
+                        {msg.streaming && <span className="inline-block w-1.5 h-4 ml-1 bg-indigo-400 animate-pulse align-middle" />}
+                      </div>
+                    )}
 
                     {isUser && msg.content && (
                       <div className="flex justify-end px-1 text-[11px] text-zinc-500">
@@ -1401,9 +1498,75 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
           <div ref={bottomRef} />
         </div>
 
-        {/* Bottom Floating Composer with Auto-grow, Model Override & Thinking Level Pills */}
+        {/* Bottom Floating Composer with Attachments, Auto-grow, Model Override & Thinking Level Pills */}
         <div className="px-6 pb-5 pt-2">
-          <div className="max-w-4xl mx-auto bg-zinc-900/95 border border-zinc-800 focus-within:border-indigo-500/70 focus-within:ring-2 focus-within:ring-indigo-500/20 rounded-2xl px-3.5 pt-3 pb-2.5 transition shadow-lg">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!dragOver) setDragOver(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              if (e.dataTransfer?.files?.length) {
+                uploadFiles(e.dataTransfer.files);
+              }
+            }}
+            className={`max-w-4xl mx-auto bg-zinc-900/95 border rounded-2xl px-3.5 pt-3 pb-2.5 transition shadow-lg ${
+              dragOver
+                ? "border-indigo-400 ring-2 ring-indigo-500/30"
+                : "border-zinc-800 focus-within:border-indigo-500/70 focus-within:ring-2 focus-within:ring-indigo-500/20"
+            }`}
+          >
+            {pendingAttachments.length > 0 && (
+              <div className="flex flex-wrap gap-2 pb-2.5 mb-2 border-b border-zinc-800/70">
+                {pendingAttachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="group/att relative flex items-center gap-2 bg-zinc-950 border border-zinc-800 rounded-xl px-2.5 py-1.5 max-w-[230px]"
+                  >
+                    {att.preview_url ? (
+                      <img
+                        src={att.preview_url}
+                        alt={att.filename}
+                        className="w-8 h-8 rounded-lg object-cover border border-zinc-800 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-500/25 flex items-center justify-center text-indigo-300 shrink-0">
+                        <FileText className="w-4 h-4" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-medium text-zinc-200 truncate">{att.filename}</div>
+                      <div className="text-[10px] text-zinc-500">{formatBytes(att.size_bytes)}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removePendingAttachment(att.id)}
+                      className="p-0.5 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-zinc-900 transition shrink-0"
+                      title={tr("移除附件", "Remove attachment")}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) uploadFiles(e.target.files);
+              }}
+            />
+
             <textarea
               ref={textareaRef}
               rows={2}
@@ -1413,10 +1576,14 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
               placeholder={
                 pendingApproval
                   ? tr("请先完成上方工具执行的人工审批后再继续对话...", "Complete the tool approval above before sending a new message...")
-                  : tr("输入你想问的问题或要执行的任务...（Enter 发送，Shift + Enter 换行）", "Ask anything or describe a task... (Enter to send, Shift + Enter for newline)")
+                  : tr(
+                      "输入你想问的问题或要执行的任务...（支持粘贴截图或拖拽文件，Enter 发送）",
+                      "Ask anything or describe a task... (Paste screenshots or drop files, Enter to send)",
+                    )
               }
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onPaste={handlePasteFiles}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -1428,6 +1595,27 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
             {/* Bottom Controls Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 mt-1.5 border-t border-zinc-800/70">
               <div className="flex flex-wrap items-center gap-2">
+                {/* Attachment Upload Button */}
+                <button
+                  type="button"
+                  disabled={uploadingAttachments || Boolean(pendingApproval) || pendingAttachments.length >= 5}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded-lg px-2.5 py-1 text-[11px] text-zinc-300 hover:text-zinc-100 disabled:opacity-40 transition"
+                  title={tr("上传图片或文档（支持 PDF / Word / Excel / CSV / 代码，单文件 ≤ 20MB）", "Upload image or document (PDF / Word / Excel / CSV / code, max 20 MB)")}
+                >
+                  {uploadingAttachments ? (
+                    <Loader2 className="w-3.5 h-3.5 text-indigo-400 animate-spin" />
+                  ) : (
+                    <Paperclip className="w-3.5 h-3.5 text-indigo-400" />
+                  )}
+                  <span>{tr("附件", "Attach")}</span>
+                  {pendingAttachments.length > 0 && (
+                    <span className="text-[10px] px-1 rounded bg-indigo-500/20 text-indigo-300 font-mono">
+                      {pendingAttachments.length}
+                    </span>
+                  )}
+                </button>
+
                 {/* Model Override Pill */}
                 <div className="inline-flex items-center gap-1.5 bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1 text-[11px] text-zinc-300">
                   <Cpu className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
@@ -1483,7 +1671,12 @@ export function ChatPanel({ tenantId, initialAgentId, onInspectTrace }: ChatPane
                 ) : (
                   <button
                     type="button"
-                    disabled={!input.trim() || !selectedAgentId || Boolean(pendingApproval)}
+                    disabled={
+                      (!input.trim() && pendingAttachments.length === 0) ||
+                      uploadingAttachments ||
+                      !selectedAgentId ||
+                      Boolean(pendingApproval)
+                    }
                     onClick={handleSend}
                     className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium px-4 py-1.5 rounded-xl transition shadow-sm"
                   >

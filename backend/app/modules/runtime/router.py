@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -33,6 +33,12 @@ from app.modules.mcp.models import McpServer
 from app.modules.models.models import ModelConfig, ModelProvider
 from app.modules.models.spi import provider_registry
 from app.modules.observability.collector import trace_collector
+from app.modules.runtime.attachments import (
+    MAX_ATTACHMENT_BYTES,
+    MAX_ATTACHMENTS_PER_MESSAGE,
+    guess_mime_type,
+    sanitize_attachment_filename,
+)
 from app.modules.runtime.models import AgentRun, Artifact, Thread, ThreadMessage
 from app.modules.runtime.spi import RunContext, harness_registry
 from app.modules.sandbox.manager import ThreadSandboxAccessor
@@ -624,6 +630,47 @@ def _safe_disposition_filename(name: str) -> str:
     return cleaned.strip() or "artifact.bin"
 
 
+@router.post("/attachments/upload", status_code=201)
+async def upload_chat_attachment(
+    file: UploadFile = File(...),
+    ctx: RequestContext = Depends(require_role("member", required_scope="agent:run")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Upload an image or document attachment for use in Chat Workspace runs."""
+    assert ctx.tenant_id is not None
+    raw = await file.read(MAX_ATTACHMENT_BYTES + 1)
+    if not raw:
+        raise AppError("VALIDATION_ERROR", "Uploaded file is empty", 422)
+    if len(raw) > MAX_ATTACHMENT_BYTES:
+        raise AppError("VALIDATION_ERROR", "Attachment exceeds 20 MB limit", 413)
+
+    filename = sanitize_attachment_filename(file.filename)
+    mime_type = guess_mime_type(filename, file.content_type)
+    art_id = new_uuid()
+    uri = await get_storage().put_bytes(f"uploads/{ctx.tenant_id}/{art_id}_{filename}", raw)
+
+    art = Artifact(
+        id=art_id,
+        tenant_id=ctx.tenant_id,
+        thread_id=None,
+        filename=filename,
+        mime_type=mime_type,
+        size_bytes=len(raw),
+        storage_uri=uri,
+        description="user_upload",
+    )
+    db.add(art)
+    await db.commit()
+
+    return {
+        "id": str(art.id),
+        "filename": art.filename,
+        "mime_type": art.mime_type,
+        "size_bytes": art.size_bytes,
+        "download_url": f"/api/v1/artifacts/{art.id}/download",
+    }
+
+
 @router.get("/artifacts/{artifact_id}/download")
 async def download_artifact(
     artifact_id: uuid.UUID,
@@ -692,8 +739,48 @@ async def stream_agent_run(
 
     await acquire_concurrent_run_slot(db, ctx.tenant_id)
 
+    # Resolve and validate tenant-owned uploaded attachments (if any)
+    resolved_attachments: list[dict[str, Any]] = []
+    user_msg_artifacts: list[dict[str, Any]] = []
+    if body.input.attachments:
+        if len(body.input.attachments) > MAX_ATTACHMENTS_PER_MESSAGE:
+            raise AppError(
+                "VALIDATION_ERROR",
+                f"At most {MAX_ATTACHMENTS_PER_MESSAGE} attachments allowed per message",
+                422,
+            )
+        for item in body.input.attachments:
+            raw_id = item.get("id")
+            if not raw_id:
+                continue
+            try:
+                att_uuid = uuid.UUID(str(raw_id))
+            except ValueError as exc:
+                raise AppError("VALIDATION_ERROR", f"Invalid attachment id: {raw_id}", 422) from exc
+            art = await db.get(Artifact, att_uuid)
+            if not art or art.tenant_id != ctx.tenant_id:
+                raise AppError("RESOURCE_NOT_FOUND", f"Attachment '{raw_id}' not found", 404)
+            if art.thread_id is None:
+                art.thread_id = thread.id
+            elif art.thread_id != thread.id:
+                raise AppError("TENANT_FORBIDDEN", "Attachment belongs to another thread", 403)
+            meta = {
+                "id": str(art.id),
+                "filename": art.filename,
+                "mime_type": art.mime_type,
+                "size_bytes": art.size_bytes,
+                "download_url": f"/api/v1/artifacts/{art.id}/download",
+            }
+            user_msg_artifacts.append(meta)
+            resolved_attachments.append({**meta, "storage_uri": art.storage_uri})
+
     # Create Run & Trace IDs
     trace_id = new_uuid()
+    title_preview = body.input.message.strip() or (
+        f"[{user_msg_artifacts[0]['filename']}]" if user_msg_artifacts else "New Chat"
+    )
+    if not thread.title:
+        thread.title = title_preview[:80]
     run = AgentRun(
         tenant_id=ctx.tenant_id,
         thread_id=thread.id,
@@ -704,11 +791,12 @@ async def stream_agent_run(
         root_trace_id=trace_id,
         harness_type=bundle.harness_type,
         status="running",
-        input_preview=body.input.message[:500],
+        input_preview=title_preview[:500],
         metadata_={
             "mode": body.mode,
             "model_override": str(body.model_override) if body.model_override else None,
             "reasoning_effort": body.reasoning_effort,
+            "attachment_count": len(user_msg_artifacts),
         },
     )
     db.add(run)
@@ -718,6 +806,7 @@ async def stream_agent_run(
             thread_id=thread.id,
             role="user",
             content=body.input.message,
+            artifacts=user_msg_artifacts,
         )
     )
     thread.updated_at = utcnow()
@@ -812,7 +901,7 @@ async def stream_agent_run(
         error_msg: str | None = None
         try:
             async for ev in harness.stream_run(
-                run_ctx, body.input.message, body.input.attachments, bundle.effective_harness_config
+                run_ctx, body.input.message, resolved_attachments, bundle.effective_harness_config
             ):
                 if ev.event_type == "run.interrupted":
                     interrupted_event_payload = ev.payload

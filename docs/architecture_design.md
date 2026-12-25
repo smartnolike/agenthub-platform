@@ -357,7 +357,7 @@ agenthub-platform/
 │   │   ├── locales/                    # zh.ts / en.ts 公共词典
 │   │   ├── features/
 │   │   │   ├── dashboard/              # 租户监控大盘 (KPI / 每日趋势柱图 / Top Agents / 模型分布 / 沙箱状态 / 实时 Trace 动态)
-│   │   │   ├── chat/                   # 沉浸式对话工作台 (Markdown/GFM/代码复制 / 停止生成 / HITL 审批卡片 / 沙箱产物卡片与预览下载)
+│   │   │   ├── chat/                   # 沉浸式对话工作台 (Markdown/GFM/代码复制 / 停止生成 / 文件与图片附件上传·拖拽·粘贴截图 / HITL 审批卡片 / 沙箱产物卡片与预览下载)
 │   │   │   ├── agents/                 # Agent Hub、全宽只读详情页（展开全部生效 Tools 与 HITL 标识，MCP >3 自动折叠）、双 Tab 编排、模板 Fork 与版本发布/回滚
 │   │   │   ├── skills/                 # Skill 市场 (纯指令 / 压缩包上传 / GitHub 单目录导入与 Monorepo 批量同步 / 类 GitHub 文件树预览 / 版本回滚)
 │   │   │   ├── mcp/                    # 独立 MCP Hub (Streamable HTTP/SSE 注册/编辑/搜索过滤 / 工具目录与结构化入参 Schema 详情页 / 绑定审计)

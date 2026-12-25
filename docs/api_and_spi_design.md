@@ -124,7 +124,8 @@
 | `GET/POST/DELETE` | `/threads` (`DELETE /threads/{id}` 软归档) | 会话线程列表 / 创建 / 归档 |
 | `GET` | `/threads/{id}/messages` | 获取持久化多轮对话历史（含折叠步骤、`artifacts`、`trace_id`、用量与挂起中的 `pending_approval`） |
 | `GET` | `/threads/{id}/artifacts` | 获取该会话中由沙箱 `publish_artifact` 归档的全部产物文档 |
-| `GET` | `/artifacts/{id}/download` | 带租户鉴权的产物文件下载 / 图片内联预览 |
+| `POST` | `/attachments/upload` | 上传对话图片或文档附件（`multipart/form-data`，单文件 ≤ 20 MB，单条消息最多 5 个；存入对象存储并生成可空 `thread_id` 的 `Artifact` 记录，发送消息时绑定会话并支持双轨消费：图片走多模态 Vision，文本/代码/PDF/DOCX/XLSX 轻量提取前 32 KB 纯文本，若启用 Sandbox 同时无损同步到 `/workspace/uploads/`） |
+| `GET` | `/artifacts/{id}/download` | 带租户鉴权的产物/附件文件下载与安全位图内联预览（含 `nosniff` 与 `CSP: default-src 'none'; sandbox`） |
 | `POST` | `/agents/{id}/runs/stream` | **核心 SSE 流式执行接口**（详见 2.7.1） |
 | `POST` | `/runs/{run_id}/cancel` | 中止正在运行的 Agent Loop |
 | `POST` | `/runs/{run_id}/resume` | **HITL 人工审批恢复接口**：Body `{ "decisions": [{"type": "approve" | "edit" | "reject", ...}] }`，校验审批策略后以 `Command(resume=...)` 续跑并返回 SSE 流（支持链式多次审批） |

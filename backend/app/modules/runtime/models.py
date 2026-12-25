@@ -46,7 +46,7 @@ class Artifact(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
     tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
-    thread_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("threads.id", ondelete="CASCADE"), nullable=False)
+    thread_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, ForeignKey("threads.id", ondelete="CASCADE"), nullable=True)
     run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     trace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)

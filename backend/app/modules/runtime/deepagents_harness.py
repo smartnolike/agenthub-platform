@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, create_model
 
 from app.core.database import get_session_factory, new_uuid, utcnow
 from app.core.storage import get_storage
+from app.modules.runtime.attachments import prepare_user_message_with_attachments
 from app.modules.runtime.checkpointer import get_checkpointer
 from app.modules.runtime.models import Artifact
 from app.modules.runtime.spi import AgentEvent, RunContext
@@ -517,9 +518,15 @@ class DeepAgentsHarness:
                 usage={"input_tokens": max(12, len(user_message) // 3), "output_tokens": 24},
             )
 
+            att_note = (
+                f"\n\n已收到 {len(attachments)} 个附件："
+                + "、".join(str(a.get("filename", "file")) for a in attachments)
+                if attachments
+                else ""
+            )
             reply = (
                 f"[AgentHub Dry-Run | harness=deepagents | thinking={effort}]\n\n"
-                f"已收到你的消息：「{user_message}」\n\n"
+                f"已收到你的消息：「{user_message}」{att_note}\n\n"
                 f"当前 Agent 已挂载 {len(ctx.inline_skills)} 个纯指令 Skill、{len(ctx.progressive_skills)} 个渐进式 Skill、"
                 f"{len(ctx.resolved_tools)} 个工具。前往「模型网关」配置真实 API Key 并在对话框或 Agent 编排中绑定模型即可调用真实 LLM。"
             )
@@ -540,15 +547,31 @@ class DeepAgentsHarness:
             )
             return
 
+        prepared_msg, synced_sandbox_paths = await prepare_user_message_with_attachments(
+            user_message=user_message,
+            attachments=attachments,
+            sandbox_manager=ctx.sandbox_manager,
+        )
+
         loop_input: dict[str, Any] = {"user_message": user_message}
         if attachments:
-            loop_input["attachments"] = attachments
+            loop_input["attachments"] = [
+                {
+                    "id": a.get("id"),
+                    "filename": a.get("filename"),
+                    "mime_type": a.get("mime_type"),
+                    "size_bytes": a.get("size_bytes"),
+                }
+                for a in attachments
+            ]
+        if synced_sandbox_paths:
+            loop_input["sandbox_uploaded_files"] = synced_sandbox_paths
         if system_prompt:
             loop_input["system_prompt"] = system_prompt[:4000]
 
         async for ev in self._execute_graph_stream(
             ctx=ctx,
-            graph_input={"messages": [("user", user_message)]},
+            graph_input={"messages": [prepared_msg]},
             system_prompt=system_prompt,
             loop_input=loop_input,
             loop_name="DeepAgents Loop",
