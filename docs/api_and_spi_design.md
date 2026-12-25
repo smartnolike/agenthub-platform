@@ -82,7 +82,7 @@
 | `POST` | `/skills` | 创建纯指令型（`inline`）Skill 并生成 `v1` | `developer`+ |
 | `POST` | `/skills/upload` | 上传 `.zip`/`.tar.gz` 解析渐进式（`progressive`）Skill 并生成 `v1` | `developer`+ |
 | `GET` | `/skills/{id}` | Skill 详情页数据（含 GitHub 源路径与已绑定 Agents 列表） | `member`+ |
-| `POST` | `/skills/import-github` | 从 GitHub 仓库/分支/子目录解析导入单个 Skill（支持私有库 PAT） | `developer`+ |
+| `POST` | `/skills/import-github` | 从公网 GitHub 或企业内部 GitHub Enterprise Server（自动识别自定义域名 `/api/v3`）仓库/分支/子目录解析导入单个 Skill（支持私有库 PAT 与默认分支自动探测） | `developer`+ |
 | `POST` | `/skills/github/discover` | 扫描 GitHub 仓库指定分支及根目录（如 `master/skills`）下所有含 `SKILL.md` 的子目录并标注 `new`/`update`/`up_to_date` 状态 | `developer`+ |
 | `POST` | `/skills/github/batch-sync` | 一次拉取树批量创建或更新勾选的 GitHub Skills（Commit 未变自动幂等跳过） | `developer`+ |
 | `POST` | `/skills/{id}/versions` | 基于纯指令编辑、新压缩包上传发布新版本 | `developer`+ |

@@ -352,7 +352,12 @@ export function VaultPanel({ tenantId, isPlatformAdmin }: VaultPanelProps) {
                 "Encrypted via per-secret DEK + Master KEK (AES-256-GCM); plaintext is never returned to clients",
               )
         }
-        onClose={() => setModalOpen(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setModalOpen(false);
+        }}
       >
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="grid grid-cols-2 gap-3">

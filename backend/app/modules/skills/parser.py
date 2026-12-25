@@ -1,10 +1,13 @@
 import asyncio
+import base64
 import hashlib
 import io
 import re
 import tarfile
 import zipfile
+from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote, urlparse
 
 import httpx
 import yaml
@@ -99,43 +102,179 @@ def extract_uploaded_archive(filename: str, raw_bytes: bytes) -> dict[str, bytes
     return files
 
 
-def parse_github_url(repo_url: str, branch: str | None = None, subpath: str | None = None) -> tuple[str, str, str | None, str]:
-    """Parse GitHub URL into (owner, repo, branch_or_none, subpath)."""
+@dataclass(frozen=True)
+class ParsedGitHubTarget:
+    origin: str
+    api_base: str
+    owner: str
+    repo: str
+    branch: str | None
+    subpath: str
+    repo_url: str
+
+
+def parse_github_url(repo_url: str, branch: str | None = None, subpath: str | None = None) -> ParsedGitHubTarget:
+    """Parse public GitHub or GitHub Enterprise Server (GHES) URL."""
     url = repo_url.strip().rstrip("/")
-    m = re.match(r"^https?://github\.com/([^/]+)/([^/]+?)(?:\.git)?(?:/tree/([^/]+)(?:/(.*))?)?$", url)
-    if not m:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise AppError("SKILL_PARSE_ERROR", f"Invalid GitHub URL: {repo_url}", 422)
-    owner, repo, url_branch, url_subpath = m.group(1), m.group(2), m.group(3), m.group(4)
-    return owner, repo, (branch or url_branch or None), (subpath if subpath is not None else (url_subpath or "")).strip("/")
+
+    parts = [p for p in parsed.path.strip("/").split("/") if p]
+    if len(parts) < 2:
+        raise AppError("SKILL_PARSE_ERROR", f"Invalid GitHub repository URL: {repo_url}", 422)
+
+    owner = parts[0]
+    repo = parts[1].removesuffix(".git")
+    url_branch: str | None = None
+    url_subpath = ""
+    if len(parts) >= 4 and parts[2] == "tree":
+        url_branch = parts[3]
+        url_subpath = "/".join(parts[4:])
+
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    hostname = (parsed.hostname or "").lower()
+    api_base = "https://api.github.com" if hostname in ("github.com", "www.github.com") else f"{origin}/api/v3"
+
+    resolved_branch = (branch or url_branch or "").strip() or None
+    resolved_subpath = (subpath if subpath is not None else url_subpath).strip("/")
+    return ParsedGitHubTarget(
+        origin=origin,
+        api_base=api_base,
+        owner=owner,
+        repo=repo,
+        branch=resolved_branch,
+        subpath=resolved_subpath,
+        repo_url=f"{origin}/{owner}/{repo}",
+    )
 
 
 async def _resolve_github_ref_and_tree(
     client: httpx.AsyncClient,
-    owner: str,
-    repo: str,
-    branch: str | None,
+    target: ParsedGitHubTarget,
 ) -> tuple[str, str, list[dict[str, Any]]]:
     """Resolve branch (auto-detecting default_branch if omitted), commit SHA, and recursive tree."""
-    ref = branch
-    if not ref:
-        repo_resp = await client.get(f"https://api.github.com/repos/{owner}/{repo}")
-        if repo_resp.status_code < 400:
-            ref = str(repo_resp.json().get("default_branch") or "main")
+    repo_api = f"{target.api_base}/repos/{target.owner}/{target.repo}"
+    ref = target.branch
+    try:
+        if not ref:
+            repo_resp = await client.get(repo_api)
+            if repo_resp.status_code < 400:
+                ref = str(repo_resp.json().get("default_branch") or "main")
+            else:
+                ref = "main"
+
+        ref_resp = await client.get(f"{repo_api}/commits/{quote(ref, safe='')}")
+        if ref_resp.status_code >= 400:
+            code = ref_resp.status_code
+            if code == 401:
+                raise AppError(
+                    "SKILL_PARSE_ERROR",
+                    f"GitHub authentication failed on {target.origin} (401). Please check if your GitHub PAT is valid or expired.",
+                    422,
+                )
+            if code == 403:
+                remaining = ref_resp.headers.get("x-ratelimit-remaining")
+                gh_msg = ""
+                try:
+                    gh_msg = str(ref_resp.json().get("message") or "")
+                except Exception:
+                    pass
+                if remaining == "0" or "rate limit" in gh_msg.lower():
+                    raise AppError(
+                        "SKILL_PARSE_ERROR",
+                        f"GitHub API rate limit exceeded on {target.origin} (403). Select a GitHub PAT in Secret Vault to raise the limit from 60/hr to 5,000/hr.",
+                        422,
+                    )
+                raise AppError(
+                    "SKILL_PARSE_ERROR",
+                    f"GitHub access denied on {target.origin} (403): {gh_msg or 'Check PAT permissions or repository access.'}",
+                    422,
+                )
+            if code == 404:
+                raise AppError(
+                    "SKILL_PARSE_ERROR",
+                    f"Repository '{target.owner}/{target.repo}' was not found on {target.origin} (404). If it is private, please select a valid GitHub PAT.",
+                    422,
+                )
+            if code == 422:
+                hint = ""
+                try:
+                    info_resp = await client.get(repo_api)
+                    if info_resp.status_code < 400:
+                        default_br = info_resp.json().get("default_branch")
+                        if default_br and default_br != ref:
+                            hint = f" Default branch is '{default_br}' — switch to '{default_br}' or leave branch empty to auto-detect."
+                except Exception:
+                    pass
+                raise AppError(
+                    "SKILL_PARSE_ERROR",
+                    f"Branch '{ref}' does not exist in '{target.owner}/{target.repo}'.{hint or ' Please check the branch name or leave it empty to auto-detect.'}",
+                    422,
+                )
+            raise AppError(
+                "SKILL_PARSE_ERROR",
+                f"Failed to read branch '{ref}' from {target.owner}/{target.repo} on {target.origin} (HTTP {code}).",
+                422,
+            )
+        commit_sha = str(ref_resp.json()["sha"])
+
+        tree_resp = await client.get(
+            f"{repo_api}/git/trees/{commit_sha}",
+            params={"recursive": "1"},
+        )
+        if tree_resp.status_code >= 400:
+            raise AppError(
+                "SKILL_PARSE_ERROR",
+                f"GitHub tree fetch failed on {target.origin} ({tree_resp.status_code})",
+                422,
+            )
+        return ref, commit_sha, list(tree_resp.json().get("tree") or [])
+    except httpx.HTTPError as exc:
+        raise AppError("SKILL_PARSE_ERROR", f"GitHub request failed ({target.origin}): {exc}", 502) from exc
+
+
+async def _download_github_blob(
+    client: httpx.AsyncClient,
+    target: ParsedGitHubTarget,
+    commit_sha: str,
+    full_path: str,
+    blob_sha: str | None = None,
+) -> bytes | None:
+    """Download file bytes. Uses raw.githubusercontent.com on public github.com to save REST API quota, with REST API fallback for private repos and internal GHES."""
+    try:
+        # On public github.com, try raw.githubusercontent.com first (does not consume the 60/hr unauthenticated REST quota)
+        if target.api_base == "https://api.github.com":
+            raw_url = f"https://raw.githubusercontent.com/{target.owner}/{target.repo}/{commit_sha}/{quote(full_path, safe='/')}"
+            raw_resp = await client.get(raw_url)
+            if raw_resp.status_code < 400:
+                return raw_resp.content
+
+        repo_api = f"{target.api_base}/repos/{target.owner}/{target.repo}"
+        raw_headers = {"Accept": "application/vnd.github.raw+json"}
+        if blob_sha:
+            resp = await client.get(f"{repo_api}/git/blobs/{blob_sha}", headers=raw_headers)
         else:
-            ref = "main"
+            resp = await client.get(
+                f"{repo_api}/contents/{quote(full_path, safe='/')}",
+                params={"ref": commit_sha},
+                headers=raw_headers,
+            )
+        if resp.status_code >= 400:
+            return None
 
-    ref_resp = await client.get(f"https://api.github.com/repos/{owner}/{repo}/commits/{ref}")
-    if ref_resp.status_code >= 400:
-        raise AppError("SKILL_PARSE_ERROR", f"GitHub commit lookup failed for branch '{ref}' ({ref_resp.status_code})", 422)
-    commit_sha = str(ref_resp.json()["sha"])
-
-    tree_resp = await client.get(
-        f"https://api.github.com/repos/{owner}/{repo}/git/trees/{commit_sha}",
-        params={"recursive": "1"},
-    )
-    if tree_resp.status_code >= 400:
-        raise AppError("SKILL_PARSE_ERROR", f"GitHub tree fetch failed ({tree_resp.status_code})", 422)
-    return ref, commit_sha, list(tree_resp.json().get("tree") or [])
+        # Fallback if a GHES proxy ignores raw Accept header and returns JSON base64 blob
+        ctype = (resp.headers.get("content-type") or "").lower()
+        if "application/json" in ctype and not full_path.lower().endswith(".json"):
+            try:
+                body = resp.json()
+                if isinstance(body, dict) and body.get("encoding") == "base64" and isinstance(body.get("content"), str):
+                    return base64.b64decode(body["content"])
+            except Exception:
+                pass
+        return resp.content
+    except httpx.HTTPError:
+        return None
 
 
 async def fetch_skill_from_github(
@@ -144,16 +283,16 @@ async def fetch_skill_from_github(
     subpath: str | None = None,
     github_token: str | None = None,
 ) -> tuple[dict[str, bytes], str]:
-    """Fetch skill directory files via GitHub Trees API and return (files_dict, commit_sha)."""
-    owner, repo, parsed_branch, target_subpath = parse_github_url(repo_url, branch, subpath)
+    """Fetch skill directory files via GitHub Trees + Blobs API (supports github.com & GHES)."""
+    target = parse_github_url(repo_url, branch, subpath)
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "AgentHub-Platform"}
     if github_token:
         headers["Authorization"] = f"Bearer {github_token}"
 
     async with httpx.AsyncClient(timeout=20.0, headers=headers) as client:
-        _, commit_sha, tree_items = await _resolve_github_ref_and_tree(client, owner, repo, parsed_branch)
+        _, commit_sha, tree_items = await _resolve_github_ref_and_tree(client, target)
 
-        prefix = f"{target_subpath}/" if target_subpath else ""
+        prefix = f"{target.subpath}/" if target.subpath else ""
         blobs = [
             item
             for item in tree_items
@@ -167,10 +306,9 @@ async def fetch_skill_from_github(
         files: dict[str, bytes] = {}
         for item in blobs:
             rel_path = item["path"].removeprefix(prefix) if prefix else item["path"]
-            raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{commit_sha}/{item['path']}"
-            file_resp = await client.get(raw_url)
-            if file_resp.status_code < 400:
-                files[sanitize_rel_path(rel_path)] = file_resp.content
+            content = await _download_github_blob(client, target, commit_sha, item["path"], item.get("sha"))
+            if content is not None:
+                files[sanitize_rel_path(rel_path)] = content
 
         return files, commit_sha
 
@@ -181,15 +319,15 @@ async def discover_skills_in_github_repo(
     root_subpath: str | None = "skills",
     github_token: str | None = None,
 ) -> dict[str, Any]:
-    """Scan a GitHub repository directory (e.g. master/skills) and discover all subdirectories containing SKILL.md."""
-    owner, repo, parsed_branch, parsed_subpath = parse_github_url(repo_url, branch, root_subpath)
-    target_root = parsed_subpath.strip("/")
+    """Scan a GitHub / GHES repository directory (e.g. master/skills) and discover all SKILL.md folders."""
+    target = parse_github_url(repo_url, branch, root_subpath)
+    target_root = target.subpath
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "AgentHub-Platform"}
     if github_token:
         headers["Authorization"] = f"Bearer {github_token}"
 
     async with httpx.AsyncClient(timeout=25.0, headers=headers) as client:
-        ref, commit_sha, tree_items = await _resolve_github_ref_and_tree(client, owner, repo, parsed_branch)
+        ref, commit_sha, tree_items = await _resolve_github_ref_and_tree(client, target)
         prefix = f"{target_root}/" if target_root else ""
 
         blobs = [
@@ -201,13 +339,13 @@ async def discover_skills_in_github_repo(
             raise AppError("SKILL_PARSE_ERROR", f"No files found under '{target_root or '/'}' on branch '{ref}'", 422)
 
         # Find every directory containing a SKILL.md (case-insensitive)
-        skill_md_entries: list[tuple[str, str]] = []  # (dir_path, md_full_path)
+        skill_md_entries: list[tuple[str, str, str | None]] = []  # (dir_path, md_full_path, blob_sha)
         for item in blobs:
             full_path = str(item["path"])
             parts = full_path.split("/")
             if parts[-1].lower() == "skill.md":
                 dir_path = "/".join(parts[:-1])
-                skill_md_entries.append((dir_path, full_path))
+                skill_md_entries.append((dir_path, full_path, item.get("sha")))
 
         if not skill_md_entries:
             raise AppError(
@@ -219,7 +357,7 @@ async def discover_skills_in_github_repo(
         # Fetch SKILL.md metadata concurrently with bounded concurrency
         sem = asyncio.Semaphore(8)
 
-        async def _inspect_one(dir_path: str, md_full_path: str) -> dict[str, Any]:
+        async def _inspect_one(dir_path: str, md_full_path: str, md_sha: str | None) -> dict[str, Any]:
             dir_prefix = f"{dir_path}/" if dir_path else ""
             dir_blobs = [b for b in blobs if (b["path"].startswith(dir_prefix) if dir_prefix else True)]
             file_count = len(dir_blobs)
@@ -228,14 +366,13 @@ async def discover_skills_in_github_repo(
                 or b["path"].endswith((".py", ".sh", ".js"))
                 for b in dir_blobs
             )
-            leaf = dir_path.split("/")[-1] if dir_path else repo
+            leaf = dir_path.split("/")[-1] if dir_path else target.repo
             meta: dict[str, Any] = {}
             async with sem:
-                raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{commit_sha}/{md_full_path}"
-                resp = await client.get(raw_url)
-                if resp.status_code < 400:
+                content = await _download_github_blob(client, target, commit_sha, md_full_path, md_sha)
+                if content is not None:
                     try:
-                        meta, _ = parse_skill_markdown(resp.content.decode("utf-8", errors="replace"))
+                        meta, _ = parse_skill_markdown(content.decode("utf-8", errors="replace"))
                     except AppError:
                         meta = {}
             slug = slugify_skill(str(meta.get("name") or leaf))
@@ -243,17 +380,17 @@ async def discover_skills_in_github_repo(
                 "subpath": dir_path,
                 "slug": slug,
                 "name": str(meta.get("name") or leaf),
-                "description": str(meta.get("description") or f"Imported from {owner}/{repo}/{dir_path}"),
+                "description": str(meta.get("description") or f"Imported from {target.owner}/{target.repo}/{dir_path}"),
                 "file_count": file_count,
                 "has_scripts": has_scripts,
                 "kind": "progressive" if (file_count > 1 or has_scripts) else "inline",
             }
 
-        discovered = await asyncio.gather(*(_inspect_one(d, m) for d, m in sorted(skill_md_entries)))
+        discovered = await asyncio.gather(*(_inspect_one(d, m, s) for d, m, s in sorted(skill_md_entries)))
         return {
-            "repo_url": f"https://github.com/{owner}/{repo}",
-            "owner": owner,
-            "repo": repo,
+            "repo_url": target.repo_url,
+            "owner": target.owner,
+            "repo": target.repo,
             "branch": ref,
             "root_subpath": target_root,
             "commit_sha": commit_sha,
@@ -267,26 +404,23 @@ async def fetch_multiple_skills_from_github(
     branch: str | None = None,
     github_token: str | None = None,
 ) -> tuple[str, str, dict[str, dict[str, bytes]]]:
-    """Fetch multiple skill directories from a single GitHub repo tree in one tree call."""
-    owner, repo, parsed_branch, _ = parse_github_url(repo_url, branch, "")
+    """Fetch multiple skill directories from a single GitHub / GHES repo tree in one tree call."""
+    target = parse_github_url(repo_url, branch, "")
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "AgentHub-Platform"}
     if github_token:
         headers["Authorization"] = f"Bearer {github_token}"
 
     async with httpx.AsyncClient(timeout=30.0, headers=headers) as client:
-        ref, commit_sha, tree_items = await _resolve_github_ref_and_tree(client, owner, repo, parsed_branch)
+        ref, commit_sha, tree_items = await _resolve_github_ref_and_tree(client, target)
         all_blobs = [item for item in tree_items if item.get("type") == "blob"]
 
         sem = asyncio.Semaphore(10)
         results: dict[str, dict[str, bytes]] = {}
 
-        async def _download_blob(full_path: str) -> tuple[str, bytes | None]:
+        async def _download_blob(full_path: str, blob_sha: str | None) -> tuple[str, bytes | None]:
             async with sem:
-                raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{commit_sha}/{full_path}"
-                resp = await client.get(raw_url)
-                if resp.status_code < 400:
-                    return full_path, resp.content
-                return full_path, None
+                content = await _download_github_blob(client, target, commit_sha, full_path, blob_sha)
+                return full_path, content
 
         for sp in subpaths:
             clean_sp = sp.strip("/")
@@ -295,7 +429,7 @@ async def fetch_multiple_skills_from_github(
             if not blobs or len(blobs) > 100:
                 results[clean_sp] = {}
                 continue
-            downloaded = await asyncio.gather(*(_download_blob(b["path"]) for b in blobs))
+            downloaded = await asyncio.gather(*(_download_blob(b["path"], b.get("sha")) for b in blobs))
             files: dict[str, bytes] = {}
             for full_path, content in downloaded:
                 if content is None:

@@ -312,7 +312,12 @@ export function BillingPanel({ tenantId, onInspectTrace }: BillingPanelProps) {
           "修改后实时生效，Redis 限流器与月度预算守卫将立即按新策略执行",
           "Takes effect immediately for Redis rate limiters and monthly budget guards",
         )}
-        onClose={() => setShowQuotaModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowQuotaModal(false);
+        }}
       >
         <form onSubmit={handleSaveQuota} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">

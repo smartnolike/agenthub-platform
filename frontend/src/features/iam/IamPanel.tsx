@@ -1004,7 +1004,12 @@ export function IamPanel({
           `目标租户：${activeTenantLabel}`,
           `Target tenant: ${activeTenantLabel}`,
         )}
-        onClose={() => setShowMemberModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowMemberModal(false);
+        }}
       >
         <form onSubmit={handleAddMember} className="space-y-3.5">
           {isPlatformAdmin && availableExistingUsers.length > 0 && (
@@ -1120,7 +1125,12 @@ export function IamPanel({
             ? tr("修改姓名、账号状态或重置登录密码", "Update profile, account status, or reset password")
             : tr("创建账号的同时勾选其可访问的租户与角色，创建后即可直接登录", "Create an account and assign tenant workspaces & roles in one step")
         }
-        onClose={() => setShowUserModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowUserModal(false);
+        }}
       >
         <form onSubmit={handleSaveUser} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
@@ -1247,7 +1257,12 @@ export function IamPanel({
         open={Boolean(bindingUser)}
         title={tr(`分配租户权限 — ${bindingUser?.display_name || ""}`, `Assign Tenants — ${bindingUser?.display_name || ""}`)}
         subtitle={bindingUser?.email || ""}
-        onClose={() => setBindingUser(null)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setBindingUser(null);
+        }}
       >
         <form onSubmit={handleSaveBindings} className="space-y-4">
           <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
@@ -1319,7 +1334,12 @@ export function IamPanel({
             ? tr("修改租户显示名称或启停状态", "Update tenant display name or status")
             : tr("自动初始化独立隔离空间与默认配额策略", "Automatically initializes an isolated workspace and default quota policy")
         }
-        onClose={() => setShowTenantModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowTenantModal(false);
+        }}
       >
         <form onSubmit={handleSaveTenant} className="space-y-3.5">
           <div>
@@ -1404,7 +1424,12 @@ export function IamPanel({
         open={showKeyModal}
         title={tr("生成租户 API Key", "Generate Tenant API Key")}
         subtitle={tr("明文 Key 仅在生成时展示一次，请妥善保存", "The plaintext key is only displayed once upon creation")}
-        onClose={() => setShowKeyModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowKeyModal(false);
+        }}
       >
         {createdPlainKey ? (
           <div className="space-y-4">
@@ -1477,7 +1502,12 @@ export function IamPanel({
           `${editingMember?.email || ""} · Tenant: ${activeTenantLabel}`,
         )}
         maxWidth="max-w-md"
-        onClose={() => setEditingMember(null)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setEditingMember(null);
+        }}
       >
         <form onSubmit={handleSaveMemberRole} className="space-y-4">
           <div className="space-y-2">

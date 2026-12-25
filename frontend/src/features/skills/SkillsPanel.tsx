@@ -101,7 +101,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
   // GitHub Monorepo Batch Sync Form
   const [bScope, setBScope] = useState("tenant");
   const [bUrl, setBUrl] = useState("");
-  const [bBranch, setBBranch] = useState("master");
+  const [bBranch, setBBranch] = useState("");
   const [bRootSubpath, setBRootSubpath] = useState("skills");
   const [bSecretId, setBSecretId] = useState("");
   const [discovering, setDiscovering] = useState(false);
@@ -1100,7 +1100,12 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
         open={showInlineModal}
         title={tr("新建纯指令型 Skill (inline)", "New Inline Skill")}
         subtitle={tr("运行时自动注入 Agent System Prompt", "Automatically injected into the Agent System Prompt at runtime")}
-        onClose={() => setShowInlineModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowInlineModal(false);
+        }}
       >
         <form onSubmit={handleCreateInline} className="space-y-3.5">
           <div className="grid grid-cols-2 gap-3">
@@ -1177,7 +1182,12 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
         open={showUploadModal}
         title={tr("上传渐进式 Skill 包 (progressive)", "Upload Progressive Skill Bundle")}
         subtitle={tr("支持包含 SKILL.md + references/ + scripts/ 的 .zip / .tar.gz / .md", "Supports .zip, .tar.gz, or .md bundles with SKILL.md, references/, and scripts/")}
-        onClose={() => setShowUploadModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowUploadModal(false);
+        }}
       >
         <form onSubmit={handleUploadSkill} className="space-y-3.5">
           <div className="grid grid-cols-2 gap-3">
@@ -1247,7 +1257,12 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
           "Scan a monorepo skills/ directory for idempotent batch sync, or import a single skill subdirectory",
         )}
         maxWidth="max-w-3xl"
-        onClose={() => setShowGithubModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowGithubModal(false);
+        }}
       >
         <div className="space-y-4">
           <div className="inline-flex bg-zinc-950 border border-zinc-800 rounded-xl p-1 text-xs">
@@ -1295,7 +1310,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
                     </label>
                     <input
                       className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm font-mono text-white"
-                      placeholder="master"
+                      placeholder={tr("留空自动检测 (main / master)", "Auto-detect (main / master)")}
                       value={bBranch}
                       onChange={(e) => setBBranch(e.target.value)}
                     />
@@ -1504,7 +1519,7 @@ export function SkillsPanel({ tenantId, isPlatformAdmin }: SkillsPanelProps) {
                   <label className="block text-xs text-zinc-400 mb-1">
                     {tr("分支（可选，URL 已含则留空）", "Branch (Optional if in URL)")}
                   </label>
-                  <input className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder="master" value={ghBranch} onChange={(e) => setGhBranch(e.target.value)} />
+                  <input className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-sm" placeholder={tr("留空自动检测 (main / master)", "Auto-detect (main / master)")} value={ghBranch} onChange={(e) => setGhBranch(e.target.value)} />
                 </div>
                 <div>
                   <label className="block text-xs text-zinc-400 mb-1">{tr("子目录（可选）", "Subpath (Optional)")}</label>

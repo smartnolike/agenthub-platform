@@ -474,7 +474,12 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
         open={showSecretModal}
         title={tr("新建加密凭据（Credential Vault）", "New Encrypted Secret (Vault)")}
         subtitle={tr("使用 AES-256-GCM 信封加密存储，创建后永不返回明文", "Stored with AES-256-GCM envelope encryption; plaintext is never returned")}
-        onClose={() => setShowSecretModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowSecretModal(false);
+        }}
       >
         <form onSubmit={handleCreateSecret} className="space-y-4">
           {isPlatformAdmin && (
@@ -531,7 +536,12 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
             : tr("新建 Model Provider", "New Model Provider")
         }
         subtitle={tr("支持标准提供商或企业内部 OpenAI 兼容网关", "Supports official providers and enterprise OpenAI-compatible gateways")}
-        onClose={() => setShowProviderModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowProviderModal(false);
+        }}
       >
         <form onSubmit={handleSaveProvider} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
@@ -706,7 +716,12 @@ export function ModelsPanel({ tenantId, isPlatformAdmin }: ModelsPanelProps) {
           "租户级同名 alias 运行时自动覆盖全局 alias，并按单价自动计费",
           "Tenant-scoped aliases override global aliases with the same name and meter costs automatically",
         )}
-        onClose={() => setShowModelModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowModelModal(false);
+        }}
       >
         <form onSubmit={handleSaveModelConfig} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">

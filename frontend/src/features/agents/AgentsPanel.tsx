@@ -1369,7 +1369,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
           "Configure basic properties, default model, and sandbox policy; bind Skills / Tools / MCP anytime after creation",
         )}
         maxWidth="max-w-2xl"
-        onClose={() => setShowCreateModal(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setShowCreateModal(false);
+        }}
       >
         <form onSubmit={handleCreateAgent} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -1471,7 +1476,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
           "Edit draft config and capability bindings; publish a release afterwards to push live",
         )}
         maxWidth="max-w-3xl"
-        onClose={() => setEditAgent(null)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setEditAgent(null);
+        }}
       >
         <form onSubmit={handleSaveOrchestration} className="space-y-5">
           {/* Clean Tab Switcher */}
@@ -1930,7 +1940,12 @@ export function AgentsPanel({ tenantId, isPlatformAdmin, onChatWithAgent, onOpen
           "Each release freezes an immutable snapshot (Prompt, Model, Sandbox, and bindings) linked to Traces for auditing",
         )}
         maxWidth="max-w-2xl"
-        onClose={() => setVersionAgent(null)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setVersionAgent(null);
+        }}
       >
         <div className="space-y-5">
           <form onSubmit={handlePublishVersion} className="bg-zinc-950 border border-zinc-800 rounded-2xl p-4 space-y-3">

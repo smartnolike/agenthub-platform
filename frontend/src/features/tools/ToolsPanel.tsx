@@ -362,7 +362,12 @@ export function ToolsPanel({ tenantId, isPlatformAdmin }: ToolsPanelProps) {
           "Supports HTTP API callbacks (with SSRF guard & Vault auth) and isolated sandbox scripts",
         )}
         maxWidth="max-w-2xl"
-        onClose={() => setModalOpen(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setModalOpen(false);
+        }}
       >
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="grid grid-cols-2 gap-3">
@@ -553,7 +558,12 @@ export function ToolsPanel({ tenantId, isPlatformAdmin }: ToolsPanelProps) {
         open={Boolean(testTool)}
         title={tr(`在线测试 — ${testTool?.display_name || ""}`, `Test Tool — ${testTool?.display_name || ""}`)}
         subtitle={`POST /api/v1/tools/${testTool?.id || ""}/test`}
-        onClose={() => setTestTool(null)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setTestTool(null);
+        }}
       >
         <form onSubmit={handleRunTest} className="space-y-3">
           <div>

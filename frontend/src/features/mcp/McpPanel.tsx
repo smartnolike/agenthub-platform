@@ -532,7 +532,12 @@ export function McpPanel({ tenantId, isPlatformAdmin }: McpPanelProps) {
           "支持 Streamable HTTP / SSE 协议，保存后点击同步即可自动发现所有工具 Schema",
           "Supports Streamable HTTP & SSE transports; sync after saving to auto-discover tool schemas",
         )}
-        onClose={() => setModalOpen(false)}
+        error={error}
+        onClearError={() => setError("")}
+        onClose={() => {
+          setError("");
+          setModalOpen(false);
+        }}
       >
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="grid grid-cols-2 gap-3">
