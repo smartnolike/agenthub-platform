@@ -1611,3 +1611,353 @@ def test_knowledge_migration_idempotent_online_and_offline(tmp_path, monkeypatch
         event.remove(sa.engine.Engine, "connect", _enable_sqlite_fks)
         monkeypatch.undo()
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_embedding_and_rerank_billing_and_dashboard_stats(tmp_path, monkeypatch):
+    """Verify Embedding (upload + query) and Rerank calls meter into UsageLedger, BillingMonthlyRollup,
+    Billing breakdown/ledger with model_type badges, and Dashboard overview KB assets + unified spend."""
+    db_file = tmp_path / "test_rag_billing.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("LOCAL_STORAGE_PATH", str(tmp_path / "storage"))
+    monkeypatch.setenv("APP_ENV", "development")
+
+    from app.core import config, database, storage
+    from app.modules.models.spi import OpenAICompatibleAdapter, RerankHttpAdapter
+
+    config.get_settings.cache_clear()
+    database._engine = None
+    database._session_factory = None
+    storage._storage = None
+
+    async def fake_embed(self, texts, *args, **kwargs):
+        return [[1.0, 0.0, 0.0] for _ in texts]
+
+    async def fake_rerank(self, query, documents, *args, **kwargs):
+        return [{"index": i, "score": max(0.1, 0.95 - i * 0.1)} for i in range(len(documents))]
+
+    monkeypatch.setattr(OpenAICompatibleAdapter, "embed", fake_embed)
+    monkeypatch.setattr(RerankHttpAdapter, "rerank", fake_rerank)
+
+    from app.main import create_app
+
+    app = create_app()
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            token = (
+                await client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "admin@agenthub.local", "password": "Admin123!ChangeMe"},
+                )
+            ).json()["access_token"]
+            me = (await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})).json()
+            tenant_id = me["tenants"][0]["id"]
+            headers = {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant_id}
+
+            emb_prov = (
+                await client.post(
+                    "/api/v1/models/providers",
+                    headers=headers,
+                    json={"scope": "tenant", "name": "EmbProv", "provider_type": "openai_compatible"},
+                )
+            ).json()
+            rr_prov = (
+                await client.post(
+                    "/api/v1/models/providers",
+                    headers=headers,
+                    json={
+                        "scope": "tenant",
+                        "name": "RRProv",
+                        "provider_type": "rerank_http",
+                        "base_url": "https://rerank.example/v1/rerank",
+                    },
+                )
+            ).json()
+            emb_model = (
+                await client.post(
+                    "/api/v1/models/configs",
+                    headers=headers,
+                    json={
+                        "scope": "tenant",
+                        "provider_id": emb_prov["id"],
+                        "alias": "bill-emb",
+                        "model_id": "text-embedding-3-small",
+                        "display_name": "Emb Small",
+                        "capabilities": ["embedding"],
+                        "input_price_per_1m": "10.0",
+                        "output_price_per_1m": "0",
+                    },
+                )
+            ).json()
+            rr_model = (
+                await client.post(
+                    "/api/v1/models/configs",
+                    headers=headers,
+                    json={
+                        "scope": "tenant",
+                        "provider_id": rr_prov["id"],
+                        "alias": "bill-rr",
+                        "model_id": "bge-reranker-v2-m3",
+                        "display_name": "BGE Rerank",
+                        "capabilities": ["rerank"],
+                        "input_price_per_1m": "20.0",
+                        "output_price_per_1m": "0",
+                    },
+                )
+            ).json()
+
+            kb = (
+                await client.post(
+                    "/api/v1/knowledge-bases",
+                    headers=headers,
+                    json={
+                        "scope": "tenant",
+                        "slug": "billed-kb",
+                        "name": "Billed KB",
+                        "embedding_model_id": emb_model["id"],
+                        "default_rerank_model_id": rr_model["id"],
+                    },
+                )
+            ).json()
+
+            # Upload document -> triggers Embedding billing
+            up = await client.post(
+                f"/api/v1/knowledge-bases/{kb['id']}/documents/upload",
+                headers=headers,
+                files={"file": ("policy.md", b"Annual leave approval requires manager sign-off and HR record." * 10, "text/markdown")},
+            )
+            assert up.status_code == 201
+
+            # Hit test -> triggers Query Embedding + Rerank billing
+            ht = await client.post(
+                f"/api/v1/knowledge-bases/{kb['id']}/hit-test",
+                headers=headers,
+                json={"query": "annual leave approval", "retrieval_mode": "hybrid", "enable_rerank": True},
+            )
+            assert ht.status_code == 200
+            assert ht.json()["stats"]["rerank_applied"] is True
+
+            # Verify Billing summary, breakdown, and ledger
+            summary = (await client.get("/api/v1/billing/summary", headers=headers)).json()
+            assert summary["total_requests"] >= 3  # doc embed + query embed + rerank
+            assert summary["total_cost_usd"] > 0
+
+            breakdown = (await client.get("/api/v1/billing/breakdown?group_by=model", headers=headers)).json()["items"]
+            by_model = {b["key"]: b for b in breakdown}
+            assert by_model["text-embedding-3-small"]["model_type"] == "embedding"
+            assert by_model["bge-reranker-v2-m3"]["model_type"] == "rerank"
+
+            ledger = (await client.get("/api/v1/billing/ledger?limit=20", headers=headers)).json()["items"]
+            assert any(r["model_type"] == "embedding" and r["has_trace"] is False for r in ledger)
+            assert any(r["model_type"] == "rerank" and r["has_trace"] is False for r in ledger)
+
+            # Verify Dashboard overview includes KB assets + unified ledger spend + typed model_usage
+            dash = (await client.get("/api/v1/dashboard/overview?days=7", headers=headers)).json()
+            assert dash["assets"]["knowledge_bases"] == 1
+            assert dash["assets"]["knowledge_documents"] == 1
+            assert dash["assets"]["knowledge_chunks"] >= 1
+            assert dash["kpis"]["month_spend_usd"] > 0
+            dash_models = {m["model_name"]: m for m in dash["model_usage"]}
+            assert dash_models["text-embedding-3-small"]["model_type"] == "embedding"
+            assert dash_models["bge-reranker-v2-m3"]["model_type"] == "rerank"
+
+
+@pytest.mark.asyncio
+async def test_knowledge_hardening_dedup_outdated_async_download_and_multikb_rerank(tmp_path, monkeypatch):
+    """Covers: (1) outdated index detection, (2) multi-KB default rerank fallback,
+    (3) async background ingestion & reindex, (4) SHA-256 dedup & storage cleanup on delete,
+    (5) original document download & scanned PDF friendly error message.
+    """
+    db_file = tmp_path / "test_kb_hardening.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setenv("LOCAL_STORAGE_PATH", str(tmp_path / "storage"))
+    monkeypatch.setenv("APP_ENV", "development")
+
+    from app.core import config, database, storage
+
+    config.get_settings.cache_clear()
+    database._engine = None
+    database._session_factory = None
+    storage._storage = None
+
+    from app.main import create_app
+    from app.modules.knowledge.ingestion import _BG_INGESTION_TASKS
+    from app.modules.knowledge.models import KnowledgeBase
+    from app.modules.knowledge.retrieval import retrieve_from_knowledge_bases
+
+    async def _fake_rerank(self, query, documents, *args, **kwargs):
+        return [{"index": i, "score": 0.9 - i * 0.05} for i in range(len(documents))]
+
+    monkeypatch.setattr(RerankHttpAdapter, "rerank", _fake_rerank)
+
+    app = create_app()
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            login = await client.post(
+                "/api/v1/auth/login",
+                json={"email": "admin@agenthub.local", "password": "Admin123!ChangeMe"},
+            )
+            assert login.status_code == 200
+            token = login.json()["access_token"]
+            me = (await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})).json()
+            tenant_id = me["tenants"][0]["id"]
+            headers = {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant_id}
+
+            # Register a Rerank model
+            rr_prov = (
+                await client.post(
+                    "/api/v1/models/providers",
+                    headers=headers,
+                    json={
+                        "scope": "tenant",
+                        "name": "Hardening Rerank",
+                        "provider_type": "rerank_http",
+                        "base_url": "https://rerank.example.com/v1/rerank",
+                    },
+                )
+            ).json()
+            rr_model = (
+                await client.post(
+                    "/api/v1/models/configs",
+                    headers=headers,
+                    json={
+                        "scope": "tenant",
+                        "provider_id": rr_prov["id"],
+                        "alias": "hardening-rr",
+                        "model_id": "bge-reranker-v2-m3",
+                        "display_name": "BGE Rerank",
+                        "capabilities": ["rerank"],
+                    },
+                )
+            ).json()
+
+            # Create two KBs (kb2 has default_rerank_model_id)
+            kb1 = (
+                await client.post(
+                    "/api/v1/knowledge-bases",
+                    headers=headers,
+                    json={"scope": "tenant", "slug": "kb-one", "name": "KB One", "chunk_size": 500, "chunk_overlap": 50},
+                )
+            ).json()
+            kb2 = (
+                await client.post(
+                    "/api/v1/knowledge-bases",
+                    headers=headers,
+                    json={
+                        "scope": "tenant",
+                        "slug": "kb-two",
+                        "name": "KB Two",
+                        "default_rerank_model_id": rr_model["id"],
+                    },
+                )
+            ).json()
+
+            # (3) Async upload returns pending immediately and completes in background
+            sample_bytes = b"# Expense Policy\nAll travel receipts must be submitted within 14 days.\n"
+            up_async = await client.post(
+                f"/api/v1/knowledge-bases/{kb1['id']}/documents/upload?async_mode=true",
+                headers=headers,
+                files={"file": ("expense.md", sample_bytes, "text/markdown")},
+            )
+            assert up_async.status_code == 201
+            doc1_id = up_async.json()["id"]
+            assert up_async.json()["status"] in ("pending", "processing", "ready")
+
+            if _BG_INGESTION_TASKS:
+                await asyncio.gather(*list(_BG_INGESTION_TASKS))
+
+            docs_after = (await client.get(f"/api/v1/knowledge-bases/{kb1['id']}/documents", headers=headers)).json()["items"]
+            assert len(docs_after) == 1
+            assert docs_after[0]["status"] == "ready"
+            assert docs_after[0]["is_outdated"] is False
+
+            # (4a) Duplicate content upload in same KB is rejected with 409 CONFLICT
+            dup = await client.post(
+                f"/api/v1/knowledge-bases/{kb1['id']}/documents/upload",
+                headers=headers,
+                files={"file": ("expense_copy.md", sample_bytes, "text/markdown")},
+            )
+            assert dup.status_code == 409
+
+            # (5a) Download original document returns exact bytes + nosniff
+            dl = await client.get(
+                f"/api/v1/knowledge-bases/{kb1['id']}/documents/{doc1_id}/download",
+                headers=headers,
+            )
+            assert dl.status_code == 200
+            assert dl.content == sample_bytes
+            assert dl.headers.get("x-content-type-options") == "nosniff"
+            assert "expense.md" in (dl.headers.get("content-disposition") or "")
+
+            # (5b) Scanned / empty-text PDF produces a clear, friendly error message
+            blank_pdf = _build_minimal_pdf("")
+            scanned_up = await client.post(
+                f"/api/v1/knowledge-bases/{kb1['id']}/documents/upload",
+                headers=headers,
+                files={"file": ("scanned.pdf", blank_pdf, "application/pdf")},
+            )
+            assert scanned_up.status_code == 201
+            assert scanned_up.json()["status"] == "failed"
+            assert "scanned/image-only" in (scanned_up.json()["error_message"] or "")
+
+            # (1) Changing KB chunk_size marks existing ready doc as outdated; async reindex clears it
+            patch_kb = await client.patch(
+                f"/api/v1/knowledge-bases/{kb1['id']}",
+                headers=headers,
+                json={"chunk_size": 1000},
+            )
+            assert patch_kb.status_code == 200
+            kb1_detail = (await client.get(f"/api/v1/knowledge-bases/{kb1['id']}", headers=headers)).json()
+            assert kb1_detail["outdated_document_count"] == 1
+            docs_outdated = (await client.get(f"/api/v1/knowledge-bases/{kb1['id']}/documents", headers=headers)).json()["items"]
+            doc1_outdated = next(d for d in docs_outdated if d["id"] == doc1_id)
+            assert doc1_outdated["is_outdated"] is True
+
+            # Async single-doc reindex clears outdated flag
+            ri = await client.post(
+                f"/api/v1/knowledge-bases/{kb1['id']}/documents/{doc1_id}/reindex?async_mode=true",
+                headers=headers,
+            )
+            assert ri.status_code == 200
+            if _BG_INGESTION_TASKS:
+                await asyncio.gather(*list(_BG_INGESTION_TASKS))
+            kb1_detail2 = (await client.get(f"/api/v1/knowledge-bases/{kb1['id']}", headers=headers)).json()
+            assert kb1_detail2["outdated_document_count"] == 0
+
+            # (2) Multi-KB retrieval falls back to first KB's default_rerank_model_id
+            up2 = await client.post(
+                f"/api/v1/knowledge-bases/{kb2['id']}/documents/upload",
+                headers=headers,
+                files={"file": ("travel.md", b"# Travel Guide\nReceipts are reimbursed in 7 days.\n", "text/markdown")},
+            )
+            assert up2.status_code == 201
+            async with database.get_session_factory()() as db:
+                kb1_obj = await db.get(KnowledgeBase, uuid.UUID(kb1["id"]))
+                kb2_obj = await db.get(KnowledgeBase, uuid.UUID(kb2["id"]))
+                assert kb1_obj is not None and kb2_obj is not None
+                multi_res = await retrieve_from_knowledge_bases(
+                    db,
+                    kbs=[kb1_obj, kb2_obj],
+                    tenant_id=uuid.UUID(tenant_id),
+                    query="travel receipts reimbursed",
+                    retrieval_mode="keyword",
+                    enable_rerank=True,
+                )
+                assert multi_res.stats["rerank_applied"] is True
+                assert len(multi_res.hits) >= 2
+
+            # (4b) Deleting document removes its file from object storage
+            storage_dir = tmp_path / "storage"
+            before_files = list(storage_dir.rglob(f"{doc1_id}_*"))
+            assert len(before_files) == 1
+            del_resp = await client.delete(
+                f"/api/v1/knowledge-bases/{kb1['id']}/documents/{doc1_id}",
+                headers=headers,
+            )
+            assert del_resp.status_code == 200
+            after_files = list(storage_dir.rglob(f"{doc1_id}_*"))
+            assert len(after_files) == 0

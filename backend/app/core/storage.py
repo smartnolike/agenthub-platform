@@ -9,6 +9,7 @@ class ObjectStorage(Protocol):
     async def put_bytes(self, key: str, data: bytes) -> str: ...
     async def get_bytes(self, key: str) -> bytes: ...
     async def exists(self, key: str) -> bool: ...
+    async def delete(self, key: str) -> None: ...
 
 
 class LocalObjectStorage:
@@ -38,6 +39,10 @@ class LocalObjectStorage:
     async def exists(self, key: str) -> bool:
         clean = key.removeprefix("local://")
         return self._resolve(clean).exists()
+
+    async def delete(self, key: str) -> None:
+        clean = key.removeprefix("local://")
+        self._resolve(clean).unlink(missing_ok=True)
 
 
 class S3ObjectStorage:
@@ -110,6 +115,14 @@ class S3ObjectStorage:
                 return False
 
         return await asyncio.to_thread(_head)
+
+    async def delete(self, key: str) -> None:
+        obj_key = self._strip_uri(key)
+
+        def _del() -> None:
+            self._client.delete_object(Bucket=self._bucket, Key=obj_key)
+
+        await asyncio.to_thread(_del)
 
 
 _storage: ObjectStorage | None = None

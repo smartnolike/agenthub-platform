@@ -252,6 +252,10 @@ async def retrieve_from_knowledge_bases(
     rerank_model_id: uuid.UUID | None = None,
     rerank_tenant_id: uuid.UUID | None = None,
     score_threshold: float = 0.0,
+    billing_tenant_id: uuid.UUID | None = None,
+    user_id: uuid.UUID | None = None,
+    agent_id: uuid.UUID | None = None,
+    trace_id: uuid.UUID | None = None,
 ) -> RetrievalResult:
     """Three-stage RAG retrieval pipeline:
     Stage 1: Hybrid Search (Vector + Keyword fused via RRF, auto-fallback to keyword-only)
@@ -312,6 +316,10 @@ async def retrieve_from_knowledge_bases(
                         tenant_id=tenant_id,
                         texts=[q],
                         task_type="RETRIEVAL_QUERY",
+                        billing_tenant_id=billing_tenant_id or tenant_id,
+                        user_id=user_id,
+                        agent_id=agent_id,
+                        trace_id=trace_id,
                     )
                     if vecs and vecs[0]:
                         for gkb in group_kbs:
@@ -434,19 +442,28 @@ async def retrieve_from_knowledge_bases(
     rerank_model_name: str | None = None
 
     effective_rerank_id = rerank_model_id
-    if effective_rerank_id is None and len(kbs) == 1:
-        effective_rerank_id = kbs[0].default_rerank_model_id
+    effective_rerank_tenant_id = rerank_tenant_id if rerank_tenant_id is not None else tenant_id
+    if effective_rerank_id is None:
+        for kb_item in kbs:
+            if kb_item.default_rerank_model_id is not None:
+                effective_rerank_id = kb_item.default_rerank_model_id
+                effective_rerank_tenant_id = kb_item.tenant_id if kb_item.scope == "tenant" else tenant_id
+                break
 
     if enable_rerank and effective_rerank_id is not None and fused_hits:
         try:
             rerank_rows, rr_meta = await rerank_documents_with_model(
                 db=db,
                 model_config_id=effective_rerank_id,
-                tenant_id=rerank_tenant_id if rerank_tenant_id is not None else tenant_id,
+                tenant_id=effective_rerank_tenant_id,
                 query=q,
                 documents=[h.content for h in fused_hits],
                 top_n=len(fused_hits),
                 timeout_s=15.0,
+                billing_tenant_id=billing_tenant_id or tenant_id,
+                user_id=user_id,
+                agent_id=agent_id,
+                trace_id=trace_id,
             )
             rerank_model_name = rr_meta.get("model_id") or rr_meta.get("display_name")
             if rerank_rows:

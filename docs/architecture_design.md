@@ -374,7 +374,7 @@ agenthub-platform/
 │   │   ├── lib/                        # api.ts (单飞无感 Token 续期)、i18n.tsx (中英双语)、theme.tsx (三态主题)、secrets.ts
 │   │   ├── locales/                    # zh.ts / en.ts 公共词典
 │   │   ├── features/
-│   │   │   ├── dashboard/              # 租户监控大盘 (KPI / 每日趋势柱图 / Top Agents / 模型分布 / 沙箱状态 / 实时 Trace 动态)
+│   │   │   ├── dashboard/              # 租户监控大盘 (KPI / 每日趋势柱图 / Top Agents / 知识库资产统计 / Chat·Embedding·Rerank 模型分布 / 沙箱状态 / 实时 Trace 动态)
 │   │   │   ├── chat/                   # 沉浸式对话工作台 (Markdown/GFM/代码复制 / 停止生成 / 文件与图片附件上传·拖拽·粘贴截图 / HITL 审批卡片 / 沙箱产物卡片与预览下载)
 │   │   │   ├── agents/                 # Agent Hub、全宽只读详情页（展开全部生效 Tools / Knowledge Bases 与 HITL 标识）、双 Tab 编排、模板 Fork 与版本发布/回滚
 │   │   │   ├── knowledge/              # 独立知识库工作台 (KB CRUD / 多格式文档上传与重索引 / 左右分栏 Chunk Inspector 切片预览 / Hit Testing 召回与 Rerank 对比)

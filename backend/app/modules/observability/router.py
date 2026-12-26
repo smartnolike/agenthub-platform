@@ -11,9 +11,12 @@ from app.core.exceptions import AppError
 from app.core.storage import get_storage
 from app.modules.agents.models import Agent
 from app.modules.billing.models import BillingMonthlyRollup, TenantQuota, UsageLedger
+from app.modules.billing.router import classify_model_type
 from app.modules.billing.service import current_billing_month
 from app.modules.iam.deps import RequestContext, require_role
+from app.modules.knowledge.models import KnowledgeBase
 from app.modules.mcp.models import McpServer
+from app.modules.models.models import ModelConfig
 from app.modules.observability.models import Span, Trace
 from app.modules.runtime.models import SandboxSession
 from app.modules.skills.models import Skill
@@ -62,8 +65,6 @@ async def get_dashboard_overview(
             daily_map[dkey]["runs"] += 1
             if t.status == "error":
                 daily_map[dkey]["errors"] += 1
-            daily_map[dkey]["tokens"] += (t.total_input_tokens or 0) + (t.total_output_tokens or 0)
-            daily_map[dkey]["cost_usd"] += float(t.total_cost_usd or 0)
 
         aid = str(t.agent_id) if t.agent_id else "unknown"
         if aid not in agent_agg:
@@ -74,6 +75,54 @@ async def get_dashboard_overview(
         agent_agg[aid]["tokens"] += (t.total_input_tokens or 0) + (t.total_output_tokens or 0)
         agent_agg[aid]["cost_usd"] += float(t.total_cost_usd or 0)
         agent_agg[aid]["lat_sum"] += t.latency_ms or 0
+
+    # Aggregate authoritative tokens & spend from UsageLedger (covers Chat LLM + Embedding + Rerank)
+    ledger_rows = (
+        await db.execute(
+            select(
+                UsageLedger.created_at,
+                UsageLedger.model_config_id,
+                UsageLedger.provider_type,
+                UsageLedger.model_name,
+                UsageLedger.input_tokens,
+                UsageLedger.output_tokens,
+                UsageLedger.total_cost_usd,
+            ).where(UsageLedger.tenant_id == ctx.tenant_id, UsageLedger.created_at >= since)
+        )
+    ).all()
+
+    mc_ids = {r.model_config_id for r in ledger_rows if r.model_config_id}
+    caps_by_mc: dict[object, list[str]] = {}
+    if mc_ids:
+        mc_rows = (
+            await db.execute(select(ModelConfig.id, ModelConfig.capabilities).where(ModelConfig.id.in_(mc_ids)))
+        ).all()
+        caps_by_mc = {mid: list(caps or []) for mid, caps in mc_rows}
+
+    ledger_window_tokens = 0
+    model_agg: dict[str, dict] = {}
+    for r in ledger_rows:
+        tok = int((r.input_tokens or 0) + (r.output_tokens or 0))
+        cost = float(r.total_cost_usd or 0)
+        ledger_window_tokens += tok
+        dkey = r.created_at.strftime("%Y-%m-%d")
+        if dkey in daily_map:
+            daily_map[dkey]["tokens"] += tok
+            daily_map[dkey]["cost_usd"] += cost
+        mname = r.model_name
+        if mname not in model_agg:
+            model_agg[mname] = {
+                "model_name": mname,
+                "model_type": classify_model_type(caps_by_mc.get(r.model_config_id), r.provider_type, mname),
+                "requests": 0,
+                "tokens": 0,
+                "cost_usd": 0.0,
+            }
+        model_agg[mname]["requests"] += 1
+        model_agg[mname]["tokens"] += tok
+        model_agg[mname]["cost_usd"] += cost
+
+    window_tokens = max(window_tokens, ledger_window_tokens)
 
     top_agents = sorted(
         [
@@ -106,28 +155,17 @@ async def get_dashboard_overview(
     month_spend = float(rollup.total_cost_usd) if rollup else 0.0
     month_budget = float(quota.monthly_budget_usd) if quota else 100.0
 
-    # 3. Model usage breakdown from ledger
-    model_rows = (
-        await db.execute(
-            select(
-                UsageLedger.model_name,
-                func.count(UsageLedger.id).label("requests"),
-                func.sum(UsageLedger.input_tokens + UsageLedger.output_tokens).label("tokens"),
-                func.sum(UsageLedger.total_cost_usd).label("cost_usd"),
-            )
-            .where(UsageLedger.tenant_id == ctx.tenant_id, UsageLedger.created_at >= since)
-            .group_by(UsageLedger.model_name)
-        )
-    ).all()
+    # 3. Model usage breakdown from ledger (Chat / Embedding / Rerank)
     model_usage = sorted(
         [
             {
-                "model_name": r.model_name,
-                "requests": r.requests,
-                "tokens": int(r.tokens or 0),
-                "cost_usd": round(float(r.cost_usd or 0), 6),
+                "model_name": v["model_name"],
+                "model_type": v["model_type"],
+                "requests": v["requests"],
+                "tokens": v["tokens"],
+                "cost_usd": round(v["cost_usd"], 6),
             }
-            for r in model_rows
+            for v in model_agg.values()
         ],
         key=lambda x: x["requests"],
         reverse=True,
@@ -139,6 +177,17 @@ async def get_dashboard_overview(
             select(Agent).where(Agent.status != "archived", or_(Agent.scope == "global", Agent.tenant_id == ctx.tenant_id))
         )
     ).scalars().all()
+    kbs_all = (
+        await db.execute(
+            select(KnowledgeBase.document_count, KnowledgeBase.chunk_count).where(
+                KnowledgeBase.enabled.is_(True),
+                or_(KnowledgeBase.scope == "global", KnowledgeBase.tenant_id == ctx.tenant_id),
+            )
+        )
+    ).all()
+    kb_count = len(kbs_all)
+    kb_docs_count = sum(int(r[0] or 0) for r in kbs_all)
+    kb_chunks_count = sum(int(r[1] or 0) for r in kbs_all)
     skills_count = (
         await db.execute(
             select(func.count(Skill.id)).where(Skill.enabled.is_(True), or_(Skill.scope == "global", Skill.tenant_id == ctx.tenant_id))
@@ -181,6 +230,9 @@ async def get_dashboard_overview(
         "assets": {
             "total_agents": len(agents_all),
             "published_agents": sum(1 for a in agents_all if a.status == "published"),
+            "knowledge_bases": kb_count,
+            "knowledge_documents": kb_docs_count,
+            "knowledge_chunks": kb_chunks_count,
             "skills": skills_count,
             "tools": tools_count,
             "mcp_servers": mcp_count,

@@ -521,6 +521,10 @@ class DeepAgentsHarness:
                             enable_rerank=g_rr_id is not None,
                             rerank_model_id=uuid.UUID(g_rr_id) if g_rr_id else None,
                             score_threshold=g_thresh,
+                            billing_tenant_id=tenant_uuid,
+                            user_id=uuid.UUID(ctx.user_id) if ctx.user_id else None,
+                            agent_id=uuid.UUID(ctx.agent_id) if ctx.agent_id else None,
+                            trace_id=uuid.UUID(ctx.trace_id) if ctx.trace_id else None,
                         )
                         group_stats_list.append(res.stats)
                         for h in res.hits:

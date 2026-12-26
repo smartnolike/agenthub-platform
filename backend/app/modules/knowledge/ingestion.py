@@ -69,6 +69,16 @@ def _extract_pdf(data: bytes) -> tuple[str, dict[str, Any]]:
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(data))
+    if reader.is_encrypted:
+        try:
+            decrypted = reader.decrypt("")
+            if not decrypted:
+                raise ValueError("PDF is password-protected/encrypted and cannot be parsed.")
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError("PDF is password-protected/encrypted and cannot be parsed.") from exc
+
     parts: list[str] = []
     total = 0
     page_count = len(reader.pages)
@@ -82,7 +92,12 @@ def _extract_pdf(data: bytes) -> tuple[str, dict[str, Any]]:
             break
         parts.append(block)
         total += len(block) + 2
-    return "\n\n".join(parts).strip(), {"pages": page_count}
+    extracted = "\n\n".join(parts).strip()
+    if page_count > 0 and not extracted:
+        raise ValueError(
+            "PDF appears to be scanned/image-only with no extractable text layer (OCR is not enabled)."
+        )
+    return extracted, {"pages": page_count}
 
 
 def _extract_docx(data: bytes) -> tuple[str, dict[str, Any]]:
@@ -350,11 +365,13 @@ async def ingest_document_bytes(
     raw_bytes: bytes,
     *,
     effective_tenant_id: uuid.UUID | None,
+    billing_tenant_id: uuid.UUID | None = None,
+    user_id: uuid.UUID | None = None,
 ) -> KnowledgeDocument:
     """Parse, chunk, optionally embed, and persist chunks for a KnowledgeDocument."""
     doc.status = "processing"
     doc.error_message = None
-    await db.flush()
+    await db.commit()
 
     try:
         text, doc_meta = await asyncio.to_thread(parse_document_bytes, doc.filename, doc.file_type, raw_bytes)
@@ -382,6 +399,8 @@ async def ingest_document_bytes(
                 tenant_id=effective_tenant_id,
                 texts=[p.content for p in pieces],
                 task_type="RETRIEVAL_DOCUMENT",
+                billing_tenant_id=billing_tenant_id or effective_tenant_id,
+                user_id=user_id,
             )
             if vectors and vectors[0]:
                 embedding_dim = len(vectors[0])
@@ -414,6 +433,8 @@ async def ingest_document_bytes(
             **doc_meta,
             "vector_indexed": bool(vectors),
             "embedding_dim": embedding_dim,
+            "indexed_chunk_size": kb.chunk_size,
+            "indexed_chunk_overlap": kb.chunk_overlap,
             **({"embedding_model": embed_meta.get("model_id")} if embed_meta else {}),
         }
     except Exception as exc:
@@ -427,3 +448,123 @@ async def ingest_document_bytes(
     await refresh_kb_counters(db, kb)
     await db.commit()
     return doc
+
+
+def is_document_outdated(kb: KnowledgeBase, doc: KnowledgeDocument) -> bool:
+    """Return True if a ready document was indexed with a different embedding model or chunking parameters."""
+    if doc.status != "ready":
+        return False
+    if kb.embedding_model_id != doc.embedding_model_id:
+        return True
+    meta = doc.metadata_ or {}
+    if "indexed_chunk_size" in meta and int(meta["indexed_chunk_size"]) != int(kb.chunk_size):
+        return True
+    if "indexed_chunk_overlap" in meta and int(meta["indexed_chunk_overlap"]) != int(kb.chunk_overlap):
+        return True
+    return False
+
+
+_BG_INGESTION_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _track_bg_task(task: asyncio.Task[Any]) -> asyncio.Task[Any]:
+    _BG_INGESTION_TASKS.add(task)
+    task.add_done_callback(_BG_INGESTION_TASKS.discard)
+    return task
+
+
+async def _run_document_ingestion_bg(
+    kb_id: uuid.UUID,
+    doc_id: uuid.UUID,
+    *,
+    effective_tenant_id: uuid.UUID | None,
+    billing_tenant_id: uuid.UUID | None,
+    user_id: uuid.UUID | None,
+) -> None:
+    from app.core.database import get_session_factory
+    from app.core.storage import get_storage
+
+    try:
+        async with get_session_factory()() as db:
+            kb = await db.get(KnowledgeBase, kb_id)
+            doc = await db.get(KnowledgeDocument, doc_id)
+            if not kb or not kb.enabled or not doc or doc.kb_id != kb.id:
+                return
+            try:
+                raw = await get_storage().get_bytes(doc.storage_uri)
+            except Exception as exc:
+                doc.status = "failed"
+                doc.error_message = f"Original document file missing in storage: {exc}"[:1000]
+                await db.commit()
+                return
+            await ingest_document_bytes(
+                db,
+                kb,
+                doc,
+                raw,
+                effective_tenant_id=effective_tenant_id,
+                billing_tenant_id=billing_tenant_id,
+                user_id=user_id,
+            )
+    except Exception as exc:
+        logger.warning("Background ingestion crashed for doc %s: %s", doc_id, exc)
+
+
+def schedule_document_ingestion(
+    kb_id: uuid.UUID,
+    doc_id: uuid.UUID,
+    *,
+    effective_tenant_id: uuid.UUID | None,
+    billing_tenant_id: uuid.UUID | None,
+    user_id: uuid.UUID | None,
+) -> asyncio.Task[Any]:
+    return _track_bg_task(
+        asyncio.create_task(
+            _run_document_ingestion_bg(
+                kb_id,
+                doc_id,
+                effective_tenant_id=effective_tenant_id,
+                billing_tenant_id=billing_tenant_id,
+                user_id=user_id,
+            )
+        )
+    )
+
+
+async def _run_kb_reindex_bg(
+    kb_id: uuid.UUID,
+    doc_ids: list[uuid.UUID],
+    *,
+    effective_tenant_id: uuid.UUID | None,
+    billing_tenant_id: uuid.UUID | None,
+    user_id: uuid.UUID | None,
+) -> None:
+    for doc_id in doc_ids:
+        await _run_document_ingestion_bg(
+            kb_id,
+            doc_id,
+            effective_tenant_id=effective_tenant_id,
+            billing_tenant_id=billing_tenant_id,
+            user_id=user_id,
+        )
+
+
+def schedule_kb_reindex(
+    kb_id: uuid.UUID,
+    doc_ids: list[uuid.UUID],
+    *,
+    effective_tenant_id: uuid.UUID | None,
+    billing_tenant_id: uuid.UUID | None,
+    user_id: uuid.UUID | None,
+) -> asyncio.Task[Any]:
+    return _track_bg_task(
+        asyncio.create_task(
+            _run_kb_reindex_bg(
+                kb_id,
+                doc_ids,
+                effective_tenant_id=effective_tenant_id,
+                billing_tenant_id=billing_tenant_id,
+                user_id=user_id,
+            )
+        )
+    )

@@ -722,6 +722,47 @@ async def _load_model_and_provider(
     return m_cfg, prov, secret, extra_cfg, adapter
 
 
+async def _record_auxiliary_model_usage(
+    *,
+    billing_tenant_id: uuid.UUID | None,
+    user_id: uuid.UUID | None,
+    agent_id: uuid.UUID | None,
+    trace_id: uuid.UUID | None,
+    m_cfg: Any,
+    prov: Any,
+    input_tokens: int,
+) -> float:
+    """Best-effort billing meter for Embedding / Rerank calls using an isolated DB session."""
+    if not billing_tenant_id or input_tokens <= 0:
+        return 0.0
+    try:
+        from app.core.database import get_session_factory, new_uuid
+        from app.modules.billing.service import record_usage_and_cost
+
+        async with get_session_factory()() as bill_db:
+            cost = await record_usage_and_cost(
+                bill_db,
+                tenant_id=billing_tenant_id,
+                user_id=user_id,
+                agent_id=agent_id,
+                trace_id=trace_id or new_uuid(),
+                span_id=new_uuid(),
+                model_config_id=m_cfg.id,
+                provider_type=prov.provider_type,
+                model_name=m_cfg.model_id,
+                input_tokens=input_tokens,
+                output_tokens=0,
+                input_price_per_1m=m_cfg.input_price_per_1m,
+                output_price_per_1m=m_cfg.output_price_per_1m,
+            )
+            return float(cost)
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("Failed to record auxiliary model billing usage: %s", exc)
+        return 0.0
+
+
 async def embed_texts_with_model(
     db: AsyncSession,
     model_config_id: uuid.UUID,
@@ -730,6 +771,10 @@ async def embed_texts_with_model(
     *,
     task_type: str = "RETRIEVAL_DOCUMENT",
     batch_size: int = 32,
+    billing_tenant_id: uuid.UUID | None = None,
+    user_id: uuid.UUID | None = None,
+    agent_id: uuid.UUID | None = None,
+    trace_id: uuid.UUID | None = None,
 ) -> tuple[list[list[float]], dict[str, Any]]:
     """Batch-embed texts via Model Gateway using the specified ModelConfig."""
     m_cfg, prov, secret, extra_cfg, adapter = await _load_model_and_provider(db, model_config_id, tenant_id)
@@ -747,11 +792,24 @@ async def embed_texts_with_model(
             task_type=task_type,
         )
         all_vectors.extend(vecs)
+
+    est_tokens = max(1, sum(len(t or "") for t in texts) // 4) if texts else 0
+    cost_usd = await _record_auxiliary_model_usage(
+        billing_tenant_id=billing_tenant_id or tenant_id,
+        user_id=user_id,
+        agent_id=agent_id,
+        trace_id=trace_id,
+        m_cfg=m_cfg,
+        prov=prov,
+        input_tokens=est_tokens,
+    )
     meta = {
         "model_config_id": str(m_cfg.id),
         "model_id": m_cfg.model_id,
         "display_name": m_cfg.display_name,
         "provider_type": prov.provider_type,
+        "input_tokens": est_tokens,
+        "cost_usd": cost_usd,
     }
     return all_vectors, meta
 
@@ -765,6 +823,10 @@ async def rerank_documents_with_model(
     *,
     top_n: int | None = None,
     timeout_s: float = 15.0,
+    billing_tenant_id: uuid.UUID | None = None,
+    user_id: uuid.UUID | None = None,
+    agent_id: uuid.UUID | None = None,
+    trace_id: uuid.UUID | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Rerank candidate documents via Model Gateway (standard `/rerank` HTTP or Vertex AI Ranking API)."""
     m_cfg, prov, secret, extra_cfg, adapter = await _load_model_and_provider(db, model_config_id, tenant_id)
@@ -780,10 +842,22 @@ async def rerank_documents_with_model(
         top_n=top_n,
         timeout_s=timeout_s,
     )
+    est_tokens = max(1, (len(query or "") + sum(len(d or "") for d in documents)) // 4) if documents else 0
+    cost_usd = await _record_auxiliary_model_usage(
+        billing_tenant_id=billing_tenant_id or tenant_id,
+        user_id=user_id,
+        agent_id=agent_id,
+        trace_id=trace_id,
+        m_cfg=m_cfg,
+        prov=prov,
+        input_tokens=est_tokens,
+    )
     meta = {
         "model_config_id": str(m_cfg.id),
         "model_id": m_cfg.model_id,
         "display_name": m_cfg.display_name,
         "provider_type": prov.provider_type,
+        "input_tokens": est_tokens,
+        "cost_usd": cost_usd,
     }
     return results, meta

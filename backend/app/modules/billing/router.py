@@ -10,8 +10,28 @@ from app.modules.agents.models import Agent
 from app.modules.billing.models import BillingMonthlyRollup, TenantQuota, UsageLedger
 from app.modules.billing.service import current_billing_month
 from app.modules.iam.deps import RequestContext, require_role
+from app.modules.models.models import ModelConfig
+from app.modules.observability.models import Trace
 
 router = APIRouter(prefix="/billing", tags=["Quota & Billing"])
+
+
+def classify_model_type(
+    capabilities: list[str] | None = None,
+    provider_type: str | None = None,
+    model_name: str | None = None,
+) -> str:
+    caps = {str(c).lower() for c in (capabilities or [])}
+    if "rerank" in caps or (provider_type or "").lower() == "rerank_http":
+        return "rerank"
+    if "embedding" in caps:
+        return "embedding"
+    low = (model_name or "").lower()
+    if "rerank" in low or "ranker" in low:
+        return "rerank"
+    if "embed" in low:
+        return "embedding"
+    return "chat"
 
 
 class QuotaUpdate(BaseModel):
@@ -113,11 +133,20 @@ async def get_billing_breakdown(
     rows = (await db.execute(q)).all()
 
     agent_names: dict[str, str] = {}
+    model_types_by_name: dict[str, str] = {}
     if group_by == "agent":
         agent_ids = [r.group_key for r in rows if r.group_key is not None]
         if agent_ids:
             a_rows = (await db.execute(select(Agent.id, Agent.name).where(Agent.id.in_(agent_ids)))).all()
             agent_names = {str(a.id): a.name for a in a_rows}
+    else:
+        m_names = [str(r.group_key) for r in rows if r.group_key is not None]
+        if m_names:
+            mc_rows = (
+                await db.execute(select(ModelConfig.model_id, ModelConfig.capabilities).where(ModelConfig.model_id.in_(m_names)))
+            ).all()
+            for mid, caps in mc_rows:
+                model_types_by_name[mid] = classify_model_type(caps, None, mid)
 
     return {
         "group_by": group_by,
@@ -128,6 +157,11 @@ async def get_billing_breakdown(
                     agent_names.get(str(r.group_key), str(r.group_key))
                     if group_by == "agent" and r.group_key is not None
                     else (str(r.group_key) if r.group_key is not None else "unknown")
+                ),
+                "model_type": (
+                    model_types_by_name.get(str(r.group_key), classify_model_type(None, None, str(r.group_key)))
+                    if group_by == "model" and r.group_key is not None
+                    else None
                 ),
                 "requests": r.requests,
                 "input_tokens": int(r.input_tokens or 0),
@@ -141,28 +175,55 @@ async def get_billing_breakdown(
 
 @router.get("/ledger")
 async def list_ledger(
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=20, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: RequestContext = Depends(require_role("tenant_admin")),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(
-        select(UsageLedger)
-        .where(UsageLedger.tenant_id == ctx.tenant_id)
-        .order_by(UsageLedger.created_at.desc())
-        .limit(limit)
-    )
+    total = (
+        await db.execute(select(func.count(UsageLedger.id)).where(UsageLedger.tenant_id == ctx.tenant_id))
+    ).scalar_one()
+    rows = (
+        await db.execute(
+            select(UsageLedger)
+            .where(UsageLedger.tenant_id == ctx.tenant_id)
+            .order_by(UsageLedger.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars().all()
+
+    mc_ids = {x.model_config_id for x in rows if x.model_config_id}
+    caps_by_id: dict[object, list[str]] = {}
+    if mc_ids:
+        mc_rows = (
+            await db.execute(select(ModelConfig.id, ModelConfig.capabilities).where(ModelConfig.id.in_(mc_ids)))
+        ).all()
+        caps_by_id = {mid: list(caps or []) for mid, caps in mc_rows}
+
+    trace_ids = {x.trace_id for x in rows if x.trace_id}
+    existing_traces: set[object] = set()
+    if trace_ids:
+        tr_rows = (await db.execute(select(Trace.id).where(Trace.id.in_(trace_ids)))).scalars().all()
+        existing_traces = set(tr_rows)
+
     return {
+        "total": int(total or 0),
+        "offset": offset,
+        "limit": limit,
         "items": [
             {
                 "id": str(x.id),
                 "trace_id": str(x.trace_id),
+                "has_trace": x.trace_id in existing_traces,
                 "model_name": x.model_name,
+                "model_type": classify_model_type(caps_by_id.get(x.model_config_id), x.provider_type, x.model_name),
                 "provider_type": x.provider_type,
                 "input_tokens": x.input_tokens,
                 "output_tokens": x.output_tokens,
                 "total_cost_usd": float(x.total_cost_usd),
                 "created_at": x.created_at,
             }
-            for x in res.scalars()
-        ]
+            for x in rows
+        ],
     }

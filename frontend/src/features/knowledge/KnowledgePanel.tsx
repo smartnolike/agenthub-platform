@@ -11,6 +11,7 @@ import {
   Copy,
   Cpu,
   Database,
+  Download,
   FileSpreadsheet,
   FileText,
   FlaskConical,
@@ -29,7 +30,7 @@ import {
 import { ConfirmModal } from "../../components/ConfirmModal";
 import { Modal } from "../../components/Modal";
 import { Toast } from "../../components/Toast";
-import { apiFetch } from "../../lib/api";
+import { apiFetch, apiRawFetch } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 
 interface KnowledgePanelProps {
@@ -67,6 +68,8 @@ export function KnowledgePanel({ tenantId, isPlatformAdmin }: KnowledgePanelProp
   const [detailTab, setDetailTab] = useState<DetailTab>("documents");
   const [documents, setDocuments] = useState<any[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number; filename: string } | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [reindexingId, setReindexingId] = useState<string | null>(null);
   const [reindexingAll, setReindexingAll] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -234,6 +237,43 @@ export function KnowledgePanel({ tenantId, isPlatformAdmin }: KnowledgePanelProp
     }
   }, [activeKb?.id, detailTab, inspectDocId]);
 
+  const hasPendingDocs = useMemo(
+    () => documents.some((d) => d.status === "pending" || d.status === "processing"),
+    [documents],
+  );
+  const outdatedDocsCount = useMemo(
+    () => documents.filter((d) => d.is_outdated).length,
+    [documents],
+  );
+
+  // Auto-poll while any document in the active KB is queued/processing asynchronously
+  useEffect(() => {
+    if (!activeKb?.id || !hasPendingDocs) return;
+    let cancelled = false;
+    const kbId = activeKb.id;
+    const timer = window.setInterval(async () => {
+      try {
+        const [detail, docRes] = await Promise.all([
+          apiFetch(`/knowledge-bases/${kbId}`),
+          apiFetch(`/knowledge-bases/${kbId}/documents`),
+        ]);
+        if (cancelled) return;
+        const nextDocs = docRes.items || [];
+        setActiveKb(detail);
+        setDocuments(nextDocs);
+        if (!nextDocs.some((d: any) => d.status === "pending" || d.status === "processing")) {
+          loadAll();
+        }
+      } catch {
+        // Ignore transient polling errors
+      }
+    }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeKb?.id, hasPendingDocs]);
+
   function openCreateKbModal() {
     setEditingKb(null);
     setKbScope("tenant");
@@ -314,33 +354,86 @@ export function KnowledgePanel({ tenantId, isPlatformAdmin }: KnowledgePanelProp
 
   async function handleUploadFiles(files: FileList | File[] | null) {
     if (!activeKb || !files || files.length === 0) return;
+    const fileList = Array.from(files);
     setUploading(true);
     setError("");
-    let okCount = 0;
-    let failMsg = "";
+    let queuedCount = 0;
+    let readyCount = 0;
+    const skippedDuplicates: string[] = [];
+    const failedMessages: string[] = [];
     try {
-      for (const file of Array.from(files)) {
+      for (let i = 0; i < fileList.length; i += 1) {
+        const file = fileList[i];
+        setUploadProgress({ current: i + 1, total: fileList.length, filename: file.name });
         const fd = new FormData();
         fd.append("file", file);
         try {
-          const res = await apiFetch(`/knowledge-bases/${activeKb.id}/documents/upload`, {
+          const res = await apiFetch(`/knowledge-bases/${activeKb.id}/documents/upload?async_mode=true`, {
             method: "POST",
             body: fd,
           });
-          if (res.status === "ready") okCount += 1;
-          else failMsg = res.error_message || tr("文档解析或向量化失败", "Document ingestion failed");
+          if (res.status === "ready") readyCount += 1;
+          else if (res.status === "pending" || res.status === "processing") queuedCount += 1;
+          else failedMessages.push(`${file.name}: ${res.error_message || tr("解析失败", "Ingestion failed")}`);
         } catch (err: any) {
-          failMsg = `${file.name}: ${err.message}`;
+          const msg = String(err?.message || "");
+          if (msg.toLowerCase().includes("identical document content already exists")) {
+            skippedDuplicates.push(file.name);
+          } else {
+            failedMessages.push(`${file.name}: ${msg}`);
+          }
         }
       }
       await refreshActiveKb(activeKb.id);
-      if (okCount > 0) {
-        setNotice(tr(`成功上传并索引 ${okCount} 份文档`, `Uploaded and indexed ${okCount} document(s)`));
+      const noticeParts: string[] = [];
+      if (queuedCount > 0) {
+        noticeParts.push(
+          tr(`已上传 ${queuedCount} 份文档，正在后台自动切片与向量化`, `Uploaded ${queuedCount} document(s); indexing in background`),
+        );
       }
-      if (failMsg) setError(failMsg);
+      if (readyCount > 0) {
+        noticeParts.push(tr(`已完成索引 ${readyCount} 份文档`, `Indexed ${readyCount} document(s)`));
+      }
+      if (skippedDuplicates.length > 0) {
+        noticeParts.push(
+          tr(
+            `已跳过 ${skippedDuplicates.length} 份重复文档（${skippedDuplicates.slice(0, 3).join("、")}${skippedDuplicates.length > 3 ? "…" : ""}）`,
+            `Skipped ${skippedDuplicates.length} duplicate(s): ${skippedDuplicates.slice(0, 3).join(", ")}${skippedDuplicates.length > 3 ? "..." : ""}`,
+          ),
+        );
+      }
+      if (noticeParts.length > 0) setNotice(noticeParts.join(" · "));
+      if (failedMessages.length > 0) setError(failedMessages.join(" | "));
     } finally {
       setUploading(false);
+      setUploadProgress(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  async function handleDownloadDocument(doc: any) {
+    if (!activeKb) return;
+    setDownloadingId(doc.id);
+    setError("");
+    try {
+      const resp = await apiRawFetch(`/api/v1/knowledge-bases/${activeKb.id}/documents/${doc.id}/download`);
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ error: { message: resp.statusText } }));
+        throw new Error(err?.error?.message || `HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = doc.filename || "document";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setDownloadingId(null);
     }
   }
 
@@ -349,9 +442,13 @@ export function KnowledgePanel({ tenantId, isPlatformAdmin }: KnowledgePanelProp
     setReindexingId(doc.id);
     setError("");
     try {
-      const res = await apiFetch(`/knowledge-bases/${activeKb.id}/documents/${doc.id}/reindex`, { method: "POST" });
+      const res = await apiFetch(`/knowledge-bases/${activeKb.id}/documents/${doc.id}/reindex?async_mode=true`, {
+        method: "POST",
+      });
       await refreshActiveKb(activeKb.id);
-      if (res.status === "ready") {
+      if (res.status === "pending" || res.status === "processing") {
+        setNotice(tr(`文档「${doc.filename}」已加入后台重建队列`, `Queued "${doc.filename}" for background reindex`));
+      } else if (res.status === "ready") {
         setNotice(tr(`文档「${doc.filename}」已完成重新切片与索引（${res.chunk_count} 切片）`, `Reindexed "${doc.filename}" (${res.chunk_count} chunks)`));
       } else {
         setError(res.error_message || tr("重新索引失败", "Reindex failed"));
@@ -368,14 +465,23 @@ export function KnowledgePanel({ tenantId, isPlatformAdmin }: KnowledgePanelProp
     setReindexingAll(true);
     setError("");
     try {
-      const res = await apiFetch(`/knowledge-bases/${activeKb.id}/reindex`, { method: "POST" });
+      const res = await apiFetch(`/knowledge-bases/${activeKb.id}/reindex?async_mode=true`, { method: "POST" });
       await refreshActiveKb(activeKb.id);
-      setNotice(
-        tr(
-          `全库重建完成：成功 ${res.ready} 份，失败 ${res.failed} 份，共 ${res.chunk_count} 个切片`,
-          `KB reindex complete: ${res.ready} ready, ${res.failed} failed (${res.chunk_count} total chunks)`,
-        ),
-      );
+      if (res.status === "scheduled") {
+        setNotice(
+          tr(
+            `已触发全库异步重建（共 ${res.total} 份文档），状态将自动刷新`,
+            `Scheduled background reindex for ${res.total} document(s); status will update automatically`,
+          ),
+        );
+      } else {
+        setNotice(
+          tr(
+            `全库重建完成：成功 ${res.ready} 份，失败 ${res.failed} 份，共 ${res.chunk_count} 个切片`,
+            `KB reindex complete: ${res.ready} ready, ${res.failed} failed (${res.chunk_count} total chunks)`,
+          ),
+        );
+      }
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -566,6 +672,40 @@ export function KnowledgePanel({ tenantId, isPlatformAdmin }: KnowledgePanelProp
             })}
           </div>
 
+          {/* Outdated Index Warning Banner */}
+          {outdatedDocsCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-3">
+              <div className="flex items-start gap-2.5 text-xs text-amber-300">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                <div>
+                  <div className="font-medium">
+                    {tr(
+                      `检测到 ${outdatedDocsCount} 份文档的向量模型或切片参数已过期`,
+                      `${outdatedDocsCount} document(s) have an outdated embedding model or chunking config`,
+                    )}
+                  </div>
+                  <div className="text-[11px] text-amber-200/80 mt-0.5">
+                    {tr(
+                      "更换 Embedding 模型或调整切片大小后，旧文档可能无法命中向量检索。建议立即重建索引以保持一致。",
+                      "After changing the Embedding model or chunk size, older documents may be skipped by vector search. Reindex to stay consistent.",
+                    )}
+                  </div>
+                </div>
+              </div>
+              {canWriteKb(activeKb) && (
+                <button
+                  type="button"
+                  onClick={handleReindexAll}
+                  disabled={reindexingAll || hasPendingDocs}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 px-3 py-1.5 rounded-xl transition shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${reindexingAll || hasPendingDocs ? "animate-spin" : ""}`} />
+                  {tr("一键重建过期索引", "Reindex Outdated Now")}
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Tab 1: Documents */}
           {detailTab === "documents" && (
             <div className="space-y-4">
@@ -600,14 +740,17 @@ export function KnowledgePanel({ tenantId, isPlatformAdmin }: KnowledgePanelProp
                       {uploading ? <Loader2 className="w-5 h-5 animate-spin" /> : <Upload className="w-5 h-5" />}
                     </div>
                     <div className="text-sm font-medium text-white">
-                      {uploading
-                        ? tr("正在解析、切片与向量化文档...", "Parsing, chunking, and indexing documents...")
-                        : tr("拖拽文档到此处，或点击上传", "Drag & drop documents here, or click to upload")}
+                      {uploading && uploadProgress
+                        ? tr(
+                            `正在上传 (${uploadProgress.current}/${uploadProgress.total})：${uploadProgress.filename}`,
+                            `Uploading (${uploadProgress.current}/${uploadProgress.total}): ${uploadProgress.filename}`,
+                          )
+                        : tr("拖拽多个文档到此处，或点击批量上传", "Drag & drop multiple documents here, or click to upload")}
                     </div>
                     <div className="text-[11px] text-zinc-400">
                       {tr(
-                        "支持 PDF、DOCX、XLSX、Markdown (.md)、TXT，单文件上限 25 MB",
-                        "Supports PDF, DOCX, XLSX, Markdown (.md), TXT · Max 25 MB per file",
+                        "支持多文件批量上传（PDF、DOCX、XLSX、Markdown、TXT，单文件上限 25 MB），同内容自动去重、后台异步索引",
+                        "Supports batch upload (PDF, DOCX, XLSX, Markdown, TXT · 25 MB max), SHA-256 deduplication & async indexing",
                       )}
                     </div>
                     <button
@@ -637,12 +780,22 @@ export function KnowledgePanel({ tenantId, isPlatformAdmin }: KnowledgePanelProp
                     </thead>
                     <tbody className="divide-y divide-zinc-800/70">
                       {documents.map((doc) => (
-                        <tr key={doc.id} className="hover:bg-zinc-950/40 transition">
+                        <tr
+                          key={doc.id}
+                          onClick={() => {
+                            setInspectDocId(doc.id);
+                            setDetailTab("chunks");
+                          }}
+                          className="group cursor-pointer hover:bg-indigo-500/10 transition"
+                        >
                           <td className="px-4 py-3">
                             <div className="flex items-center gap-2.5">
                               {fileTypeIcon(doc.file_type)}
                               <div className="min-w-0">
-                                <div className="font-medium text-zinc-100 truncate max-w-[260px]" title={doc.filename}>
+                                <div
+                                  className="font-medium text-zinc-100 group-hover:text-indigo-300 truncate max-w-[260px] transition"
+                                  title={doc.filename}
+                                >
                                   {doc.filename}
                                 </div>
                                 {doc.error_message && (
@@ -654,19 +807,30 @@ export function KnowledgePanel({ tenantId, isPlatformAdmin }: KnowledgePanelProp
                             </div>
                           </td>
                           <td className="px-4 py-3">
-                            {doc.status === "ready" ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                                <CheckCircle2 className="w-3 h-3" /> {tr("就绪", "Ready")}
-                              </span>
-                            ) : doc.status === "failed" ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
-                                <XCircle className="w-3 h-3" /> {tr("失败", "Failed")}
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                                <Clock className="w-3 h-3" /> {doc.status}
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {doc.status === "ready" ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                  <CheckCircle2 className="w-3 h-3" /> {tr("就绪", "Ready")}
+                                </span>
+                              ) : doc.status === "failed" ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                                  <XCircle className="w-3 h-3" /> {tr("失败", "Failed")}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                  <Loader2 className="w-3 h-3 animate-spin" />{" "}
+                                  {doc.status === "processing" ? tr("索引中", "Indexing") : tr("排队中", "Queued")}
+                                </span>
+                              )}
+                              {doc.is_outdated && (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                                  title={tr("向量模型或切片参数已变更，建议重建索引", "Embedding model or chunking config changed; reindex recommended")}
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5" /> {tr("索引过期", "Outdated")}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-3">
                             {doc.metadata?.vector_indexed ? (
@@ -684,28 +848,44 @@ export function KnowledgePanel({ tenantId, isPlatformAdmin }: KnowledgePanelProp
                             {doc.chunk_count} / {(doc.char_count || 0).toLocaleString()}
                           </td>
                           <td className="px-4 py-3 text-zinc-400">{formatBytes(doc.size_bytes)}</td>
-                          <td className="px-4 py-3">
+                          <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                             <div className="flex items-center justify-end gap-1.5">
                               <button
+                                type="button"
                                 onClick={() => {
                                   setInspectDocId(doc.id);
                                   setDetailTab("chunks");
                                 }}
-                                className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 transition"
+                                className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-indigo-600 text-[11px] text-zinc-200 hover:text-white transition"
                               >
                                 {tr("切片预览", "Chunks")}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadDocument(doc)}
+                                disabled={downloadingId === doc.id}
+                                className="p-1.5 rounded-lg bg-zinc-800 hover:bg-sky-600 text-sky-400 hover:text-white disabled:opacity-40 transition"
+                                title={tr("下载原文件", "Download original file")}
+                              >
+                                {downloadingId === doc.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Download className="w-3.5 h-3.5" />
+                                )}
                               </button>
                               {canWriteKb(activeKb) && (
                                 <>
                                   <button
+                                    type="button"
                                     onClick={() => handleReindexDocument(doc)}
                                     disabled={reindexingId === doc.id}
-                                    className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-emerald-400 disabled:opacity-40 transition"
+                                    className="p-1.5 rounded-lg bg-zinc-800 hover:bg-emerald-600 text-emerald-400 hover:text-white disabled:opacity-40 transition"
                                     title={tr("重新切片并索引", "Reindex document")}
                                   >
                                     <RefreshCw className={`w-3.5 h-3.5 ${reindexingId === doc.id ? "animate-spin" : ""}`} />
                                   </button>
                                   <button
+                                    type="button"
                                     onClick={() => setConfirmDelete({ kind: "doc", item: doc })}
                                     className="p-1.5 rounded-lg bg-zinc-800 hover:bg-rose-600 text-zinc-400 hover:text-white transition"
                                     title={tr("删除文档", "Delete document")}

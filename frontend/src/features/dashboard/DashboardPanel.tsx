@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import {
   Activity,
   ArrowUpRight,
+  BookOpen,
   Bot,
   CheckCircle2,
   Clock,
@@ -291,6 +292,30 @@ export function DashboardPanel({ tenantId, onInspectTrace, onNavigate }: Dashboa
               <div className="text-lg font-semibold font-mono text-white">{assets?.mcp_servers ?? 0}</div>
               <div className="text-[11px] text-zinc-500">MCP Servers</div>
             </button>
+
+            <button
+              onClick={() => onNavigate("knowledge")}
+              className="col-span-2 bg-zinc-950/70 hover:bg-zinc-900 border border-zinc-800 rounded-xl p-3 text-left transition group flex items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-400 shrink-0">
+                  <BookOpen className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white">
+                    {tr("企业知识库 (RAG)", "Knowledge Bases (RAG)")}
+                  </div>
+                  <div className="text-[11px] text-zinc-500 font-mono truncate">
+                    {assets?.knowledge_documents ?? 0} {tr("文档", "docs")} · {assets?.knowledge_chunks ?? 0}{" "}
+                    {tr("切片", "chunks")}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-lg font-semibold font-mono text-white">{assets?.knowledge_bases ?? 0}</span>
+                <ArrowUpRight className="w-3.5 h-3.5 text-violet-400 opacity-60 group-hover:opacity-100 transition" />
+              </div>
+            </button>
           </div>
         </div>
       </div>
@@ -332,22 +357,44 @@ export function DashboardPanel({ tenantId, onInspectTrace, onNavigate }: Dashboa
             <Cpu className="w-4 h-4 text-emerald-400" /> {tr("模型调用与消耗分布", "Model Usage & Cost")}
           </h3>
           <div className="space-y-3">
-            {modelUsage.map((m) => (
-              <div key={m.model_name} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-mono text-zinc-200 truncate max-w-[150px]">{m.model_name}</span>
-                  <span className="font-mono text-emerald-400">
-                    {tr(`${m.requests}次`, `${m.requests} req`)} · ${m.cost_usd.toFixed(5)}
-                  </span>
+            {modelUsage.map((m) => {
+              const mtype = m.model_type || "chat";
+              const typePill =
+                mtype === "embedding"
+                  ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                  : mtype === "rerank"
+                    ? "bg-violet-500/15 text-violet-300 border-violet-500/30"
+                    : "bg-indigo-500/15 text-indigo-300 border-indigo-500/30";
+              return (
+                <div key={m.model_name} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className={`text-[9px] px-1.5 py-0.5 rounded border font-mono uppercase shrink-0 ${typePill}`}>
+                        {mtype === "embedding" ? "Emb" : mtype === "rerank" ? "Rerank" : "Chat"}
+                      </span>
+                      <span className="font-mono text-zinc-200 truncate max-w-[130px]" title={m.model_name}>
+                        {m.model_name}
+                      </span>
+                    </div>
+                    <span className="font-mono text-emerald-400 shrink-0">
+                      {tr(`${m.requests}次`, `${m.requests} req`)} · ${m.cost_usd.toFixed(5)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 bg-zinc-950 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        mtype === "embedding"
+                          ? "bg-sky-500/85"
+                          : mtype === "rerank"
+                            ? "bg-violet-500/85"
+                            : "bg-emerald-500/85"
+                      }`}
+                      style={{ width: `${Math.max(6, Math.round((m.requests / maxModelReqs) * 100))}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="h-1.5 bg-zinc-950 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-500/85 rounded-full"
-                    style={{ width: `${Math.max(6, Math.round((m.requests / maxModelReqs) * 100))}%` }}
-                  />
-                </div>
-              </div>
-            ))}
+              );
+            })}
             {modelUsage.length === 0 && (
               <div className="text-xs text-zinc-500 text-center py-6">{tr("暂无模型计费流水", "No model usage records yet")}</div>
             )}

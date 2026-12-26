@@ -1,7 +1,9 @@
+import logging
+import urllib.parse
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,19 +12,24 @@ from app.core.database import get_db, new_uuid
 from app.core.exceptions import AppError
 from app.core.storage import get_storage
 from app.modules.agents.models import Agent, AgentKnowledgeBinding
+from app.modules.billing.service import check_and_enforce_quota
 from app.modules.iam.deps import RequestContext, require_role, resolve_scope_and_tenant
 from app.modules.knowledge.ingestion import (
     MAX_KB_DOCUMENT_BYTES,
     compute_sha256,
     detect_file_type,
     ingest_document_bytes,
+    is_document_outdated,
     refresh_kb_counters,
+    schedule_document_ingestion,
+    schedule_kb_reindex,
 )
 from app.modules.knowledge.models import KnowledgeBase, KnowledgeChunk, KnowledgeDocument
 from app.modules.knowledge.retrieval import retrieve_from_knowledge_bases
 from app.modules.models.models import ModelConfig
 from app.modules.runtime.attachments import guess_mime_type, sanitize_attachment_filename
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/knowledge-bases", tags=["Knowledge Base (RAG)"])
 
 
@@ -120,7 +127,7 @@ def _serialize_kb(kb: KnowledgeBase) -> dict[str, Any]:
     }
 
 
-def _serialize_doc(doc: KnowledgeDocument) -> dict[str, Any]:
+def _serialize_doc(doc: KnowledgeDocument, kb: KnowledgeBase | None = None) -> dict[str, Any]:
     return {
         "id": str(doc.id),
         "kb_id": str(doc.kb_id),
@@ -134,6 +141,7 @@ def _serialize_doc(doc: KnowledgeDocument) -> dict[str, Any]:
         "chunk_count": doc.chunk_count,
         "char_count": doc.char_count,
         "embedding_model_id": str(doc.embedding_model_id) if doc.embedding_model_id else None,
+        "is_outdated": is_document_outdated(kb, doc) if kb is not None else False,
         "metadata": doc.metadata_ or {},
         "created_at": doc.created_at,
         "updated_at": doc.updated_at,
@@ -246,7 +254,13 @@ async def get_knowledge_base(
             )
         )
     ).all()
+    docs = (await db.execute(select(KnowledgeDocument).where(KnowledgeDocument.kb_id == kb.id))).scalars().all()
+    outdated_count = sum(1 for d in docs if is_document_outdated(kb, d))
+    processing_count = sum(1 for d in docs if d.status in ("pending", "processing"))
+
     data = _serialize_kb(kb)
+    data["outdated_document_count"] = outdated_count
+    data["processing_document_count"] = processing_count
     data["bound_agents"] = [
         {"id": str(r[0]), "name": r[1], "slug": r[2], "scope": r[3]} for r in bound_rows
     ]
@@ -317,13 +331,14 @@ async def list_documents(
             .order_by(KnowledgeDocument.created_at.desc())
         )
     ).scalars().all()
-    return {"items": [_serialize_doc(d) for d in rows]}
+    return {"items": [_serialize_doc(d, kb) for d in rows]}
 
 
 @router.post("/{kb_id}/documents/upload", status_code=201)
 async def upload_document(
     kb_id: uuid.UUID,
     file: UploadFile = File(...),
+    async_mode: bool = False,
     ctx: RequestContext = Depends(require_role("developer", require_tenant=False)),
     db: AsyncSession = Depends(get_db),
 ):
@@ -337,6 +352,28 @@ async def upload_document(
     filename = sanitize_attachment_filename(file.filename)
     mime_type = guess_mime_type(filename, file.content_type)
     file_type = detect_file_type(filename, mime_type)
+    sha256 = compute_sha256(raw)
+
+    # Deduplicate identical document content within the same KnowledgeBase
+    existing_doc = (
+        await db.execute(
+            select(KnowledgeDocument).where(
+                KnowledgeDocument.kb_id == kb.id,
+                KnowledgeDocument.content_sha256 == sha256,
+                KnowledgeDocument.status != "failed",
+            )
+        )
+    ).scalars().first()
+    if existing_doc is not None:
+        raise AppError(
+            "CONFLICT",
+            f"Identical document content already exists in this knowledge base: '{existing_doc.filename}'",
+            409,
+        )
+
+    effective_tenant_id = kb.tenant_id if kb.scope == "tenant" else ctx.tenant_id
+    if kb.embedding_model_id and ctx.tenant_id:
+        await check_and_enforce_quota(db, ctx.tenant_id)
 
     doc_id = new_uuid()
     scope_prefix = str(kb.tenant_id) if kb.tenant_id else "global"
@@ -353,26 +390,45 @@ async def upload_document(
         mime_type=mime_type,
         size_bytes=len(raw),
         storage_uri=storage_uri,
-        content_sha256=compute_sha256(raw),
+        content_sha256=sha256,
         status="pending",
         created_by=ctx.user_id,
     )
     db.add(doc)
     await db.flush()
+    await refresh_kb_counters(db, kb)
 
-    effective_tenant_id = kb.tenant_id if kb.scope == "tenant" else ctx.tenant_id
-    await ingest_document_bytes(db, kb, doc, raw, effective_tenant_id=effective_tenant_id)
-    return _serialize_doc(doc)
+    if async_mode:
+        await db.commit()
+        schedule_document_ingestion(
+            kb.id,
+            doc.id,
+            effective_tenant_id=effective_tenant_id,
+            billing_tenant_id=ctx.tenant_id,
+            user_id=ctx.user_id,
+        )
+        return _serialize_doc(doc, kb)
+
+    await ingest_document_bytes(
+        db,
+        kb,
+        doc,
+        raw,
+        effective_tenant_id=effective_tenant_id,
+        billing_tenant_id=ctx.tenant_id,
+        user_id=ctx.user_id,
+    )
+    return _serialize_doc(doc, kb)
 
 
-@router.post("/{kb_id}/documents/{doc_id}/reindex")
-async def reindex_document(
+@router.get("/{kb_id}/documents/{doc_id}/download")
+async def download_document(
     kb_id: uuid.UUID,
     doc_id: uuid.UUID,
-    ctx: RequestContext = Depends(require_role("developer", require_tenant=False)),
+    ctx: RequestContext = Depends(require_role("member")),
     db: AsyncSession = Depends(get_db),
 ):
-    kb = await _get_writable_kb(db, kb_id, ctx)
+    kb = await _get_visible_kb(db, kb_id, ctx)
     doc = await db.get(KnowledgeDocument, doc_id)
     if not doc or doc.kb_id != kb.id:
         raise AppError("RESOURCE_NOT_FOUND", "KnowledgeDocument not found", 404)
@@ -381,31 +437,122 @@ async def reindex_document(
     except Exception as exc:
         raise AppError("RESOURCE_NOT_FOUND", f"Original document file missing in storage: {exc}", 404) from exc
 
+    ascii_name = "".join(ch if (32 <= ord(ch) < 127 and ch not in '"\\') else "_" for ch in doc.filename) or "document"
+    encoded_name = urllib.parse.quote(doc.filename, safe="")
+    return Response(
+        content=raw,
+        media_type=doc.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/{kb_id}/documents/{doc_id}/reindex")
+async def reindex_document(
+    kb_id: uuid.UUID,
+    doc_id: uuid.UUID,
+    async_mode: bool = False,
+    ctx: RequestContext = Depends(require_role("developer", require_tenant=False)),
+    db: AsyncSession = Depends(get_db),
+):
+    kb = await _get_writable_kb(db, kb_id, ctx)
+    doc = await db.get(KnowledgeDocument, doc_id)
+    if not doc or doc.kb_id != kb.id:
+        raise AppError("RESOURCE_NOT_FOUND", "KnowledgeDocument not found", 404)
+
     effective_tenant_id = kb.tenant_id if kb.scope == "tenant" else ctx.tenant_id
-    await ingest_document_bytes(db, kb, doc, raw, effective_tenant_id=effective_tenant_id)
-    return _serialize_doc(doc)
+    if kb.embedding_model_id and ctx.tenant_id:
+        await check_and_enforce_quota(db, ctx.tenant_id)
+
+    if async_mode:
+        if not await get_storage().exists(doc.storage_uri):
+            raise AppError("RESOURCE_NOT_FOUND", "Original document file missing in storage", 404)
+        doc.status = "pending"
+        doc.error_message = None
+        await db.commit()
+        schedule_document_ingestion(
+            kb.id,
+            doc.id,
+            effective_tenant_id=effective_tenant_id,
+            billing_tenant_id=ctx.tenant_id,
+            user_id=ctx.user_id,
+        )
+        return _serialize_doc(doc, kb)
+
+    try:
+        raw = await get_storage().get_bytes(doc.storage_uri)
+    except Exception as exc:
+        raise AppError("RESOURCE_NOT_FOUND", f"Original document file missing in storage: {exc}", 404) from exc
+
+    await ingest_document_bytes(
+        db,
+        kb,
+        doc,
+        raw,
+        effective_tenant_id=effective_tenant_id,
+        billing_tenant_id=ctx.tenant_id,
+        user_id=ctx.user_id,
+    )
+    return _serialize_doc(doc, kb)
 
 
 @router.post("/{kb_id}/reindex")
 async def reindex_knowledge_base(
     kb_id: uuid.UUID,
+    async_mode: bool = False,
     ctx: RequestContext = Depends(require_role("developer", require_tenant=False)),
     db: AsyncSession = Depends(get_db),
 ):
     kb = await _get_writable_kb(db, kb_id, ctx)
+    if kb.embedding_model_id and ctx.tenant_id:
+        await check_and_enforce_quota(db, ctx.tenant_id)
     docs = (
         await db.execute(
             select(KnowledgeDocument).where(KnowledgeDocument.kb_id == kb.id).order_by(KnowledgeDocument.created_at.asc())
         )
     ).scalars().all()
     effective_tenant_id = kb.tenant_id if kb.scope == "tenant" else ctx.tenant_id
+
+    if async_mode:
+        doc_ids = [d.id for d in docs]
+        for d in docs:
+            d.status = "pending"
+            d.error_message = None
+        await db.commit()
+        if doc_ids:
+            schedule_kb_reindex(
+                kb.id,
+                doc_ids,
+                effective_tenant_id=effective_tenant_id,
+                billing_tenant_id=ctx.tenant_id,
+                user_id=ctx.user_id,
+            )
+        return {
+            "kb_id": str(kb.id),
+            "status": "scheduled",
+            "total": len(doc_ids),
+            "ready": 0,
+            "failed": 0,
+            "chunk_count": kb.chunk_count,
+        }
+
     ready = 0
     failed = 0
     storage = get_storage()
     for doc in docs:
         try:
             raw = await storage.get_bytes(doc.storage_uri)
-            await ingest_document_bytes(db, kb, doc, raw, effective_tenant_id=effective_tenant_id)
+            await ingest_document_bytes(
+                db,
+                kb,
+                doc,
+                raw,
+                effective_tenant_id=effective_tenant_id,
+                billing_tenant_id=ctx.tenant_id,
+                user_id=ctx.user_id,
+            )
             if doc.status == "ready":
                 ready += 1
             else:
@@ -436,11 +583,16 @@ async def delete_document(
     doc = await db.get(KnowledgeDocument, doc_id)
     if not doc or doc.kb_id != kb.id:
         raise AppError("RESOURCE_NOT_FOUND", "KnowledgeDocument not found", 404)
+    storage_uri = doc.storage_uri
     await db.execute(delete(KnowledgeChunk).where(KnowledgeChunk.document_id == doc.id))
     await db.delete(doc)
     await db.flush()
     await refresh_kb_counters(db, kb)
     await db.commit()
+    try:
+        await get_storage().delete(storage_uri)
+    except Exception as exc:
+        logger.warning("Failed to delete object storage file '%s' for removed doc %s: %s", storage_uri, doc_id, exc)
     return {"status": "deleted", "document_count": kb.document_count, "chunk_count": kb.chunk_count}
 
 
@@ -524,6 +676,9 @@ async def hit_test_knowledge_base(
         rerank_id = kb.default_rerank_model_id
         rerank_tenant_id = effective_kb_tenant
 
+    if ctx.tenant_id and (kb.embedding_model_id or (body.enable_rerank and rerank_id)):
+        await check_and_enforce_quota(db, ctx.tenant_id)
+
     result = await retrieve_from_knowledge_bases(
         db,
         kbs=[kb],
@@ -537,5 +692,7 @@ async def hit_test_knowledge_base(
         score_threshold=(
             body.score_threshold if body.score_threshold is not None else float(kb.default_score_threshold or 0.0)
         ),
+        billing_tenant_id=ctx.tenant_id,
+        user_id=ctx.user_id,
     )
     return result.to_dict()

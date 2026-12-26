@@ -64,8 +64,8 @@
 | :--- | :--- | :--- | :--- |
 | `GET/PUT` | `/billing/quota` | 查看 / 修改租户月度预算、软告警比例、RPM、并发与沙箱上限 | `tenant_admin` / `platform_admin` |
 | `GET` | `/billing/summary?month=2026-12` | 当前租户月度消耗概览（已用费用、预算占比、Token 汇总、请求数） | `member`+ |
-| `GET` | `/billing/breakdown?from=...&to=...&group_by=agent\|model\|user` | 按 Agent / 模型 / 成员维度的成本分账聚合（`group_by=agent` 同时返回 `key` 与可读的 `label` Agent 名称） | `tenant_admin` |
-| `GET` | `/billing/ledger` | 不可变账单流水明细分页查询（支持 CSV 导出） | `tenant_admin` |
+| `GET` | `/billing/breakdown?from=...&to=...&group_by=agent\|model\|user` | 按 Agent / 模型 / 成员维度的成本分账聚合（`group_by=agent` 同时返回可读 Agent 名称；`group_by=model` 返回 `model_type`: `chat`/`embedding`/`rerank`） | `tenant_admin` |
+| `GET` | `/billing/ledger?offset=0&limit=15` | 不可变账单流水明细分页查询（含 `total`、`model_type`、`has_trace`；全量覆盖 Chat、Embedding、Rerank 用量） | `tenant_admin` |
 
 ### 2.3 模型网关（`models`）
 | Method | Endpoint | 说明 | 权限要求 |
@@ -123,12 +123,13 @@
 | Method | Endpoint | 说明 | 权限要求 |
 | :--- | :--- | :--- | :--- |
 | `GET/POST` | `/knowledge-bases` (`?q=...&scope=...`) | 知识库列表（合并 `global` + 当前租户）/ 创建知识库（支持绑定可选 Embedding 与默认 Rerank 模型、切片参数） | `member`+ / `developer`+ (`global` 仅 `platform_admin`) |
-| `GET/PATCH/DELETE` | `/knowledge-bases/{kb_id}` | 知识库详情（含已绑定 Agents）/ 修改配置 / 软停用删除 | `member`+ / `developer`+ (`global` 仅 `platform_admin`) |
-| `GET` | `/knowledge-bases/{kb_id}/documents` | 列出知识库下的全部文档及解析/向量化状态（`ready` / `failed`） | `member`+ |
-| `POST` | `/knowledge-bases/{kb_id}/documents/upload` | 上传文档（`multipart/form-data`，支持 PDF/DOCX/XLSX/MD/TXT ≤ 25 MB），归档原件、切片、可选向量化并更新计数 | `developer`+ (`global` 仅 `platform_admin`) |
-| `POST` | `/knowledge-bases/{kb_id}/documents/{doc_id}/reindex` | 使用当前知识库切片与 Embedding 配置重新解析并重建该文档索引 | `developer`+ (`global` 仅 `platform_admin`) |
-| `POST` | `/knowledge-bases/{kb_id}/reindex` | 重建知识库内全部文档的切片与向量索引 | `developer`+ (`global` 仅 `platform_admin`) |
-| `DELETE` | `/knowledge-bases/{kb_id}/documents/{doc_id}` | 删除文档及其全部切片与向量并同步更新知识库计数 | `developer`+ (`global` 仅 `platform_admin`) |
+| `GET/PATCH/DELETE` | `/knowledge-bases/{kb_id}` | 知识库详情（含已绑定 Agents、`outdated_document_count`、`processing_document_count`）/ 修改配置 / 软停用删除 | `member`+ / `developer`+ (`global` 仅 `platform_admin`) |
+| `GET` | `/knowledge-bases/{kb_id}/documents` | 列出知识库下的全部文档及解析/向量化状态（`pending` / `processing` / `ready` / `failed`）与 `is_outdated` 过期标记 | `member`+ |
+| `POST` | `/knowledge-bases/{kb_id}/documents/upload` (`?async_mode=true\|false`) | 上传文档（`multipart/form-data`，支持 PDF/DOCX/XLSX/MD/TXT ≤ 25 MB），支持同库 SHA-256 去重（409）、扫描/加密 PDF 友好提示，及 `async_mode=true` 后台异步入库 | `developer`+ (`global` 仅 `platform_admin`) |
+| `GET` | `/knowledge-bases/{kb_id}/documents/{doc_id}/download` | 带租户鉴权的知识库原始文档下载（含 RFC 5987 文件名编码与 `nosniff`） | `member`+ |
+| `POST` | `/knowledge-bases/{kb_id}/documents/{doc_id}/reindex` (`?async_mode=true\|false`) | 使用当前知识库切片与 Embedding 配置重新解析并重建该文档索引（支持后台异步模式） | `developer`+ (`global` 仅 `platform_admin`) |
+| `POST` | `/knowledge-bases/{kb_id}/reindex` (`?async_mode=true\|false`) | 重建知识库内全部文档的切片与向量索引（支持后台异步模式） | `developer`+ (`global` 仅 `platform_admin`) |
+| `DELETE` | `/knowledge-bases/{kb_id}/documents/{doc_id}` | 删除文档、全部切片与向量，同时清理对象存储原始文件并同步更新知识库计数 | `developer`+ (`global` 仅 `platform_admin`) |
 | `GET` | `/knowledge-bases/{kb_id}/documents/{doc_id}/chunks?offset=0&limit=50&q=...` | 切片预览器（Chunk Inspector）：分页查看切片正文、Token 估算、向量维度与结构化元数据 | `member`+ |
 | `POST` | `/knowledge-bases/{kb_id}/hit-test` | 召回测试：执行三段式检索（Hybrid RRF → 可选 Rerank → 阈值过滤 & Top-K），返回每条命中的 `score`/`vector_score`/`keyword_score`/`rrf_score`/`rerank_score` 与降级诊断统计 | `member`+ |
 
