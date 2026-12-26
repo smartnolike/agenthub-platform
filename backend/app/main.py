@@ -9,6 +9,7 @@ import app.core.all_models  # noqa: F401
 from app.core.config import get_settings
 from app.core.database import Base, get_engine, get_session_factory, new_uuid
 from app.core.exceptions import register_exception_handlers
+from app.core.extensions import register_ee_routers, run_ee_shutdown, run_ee_startup
 from app.core.security import hash_password
 from app.modules.agents.router import router as agents_router
 from app.modules.billing.models import TenantQuota
@@ -87,8 +88,10 @@ async def lifespan(app: FastAPI):
     await init_checkpointer()
     if settings.sandbox_sweeper_enabled:
         sandbox_sweeper.start()
+    await run_ee_startup(app)
 
     yield
+    await run_ee_shutdown(app)
     await sandbox_sweeper.stop()
     await close_checkpointer()
     await trace_collector.stop()
@@ -128,6 +131,7 @@ def create_app() -> FastAPI:
     app.include_router(agents_router, prefix=api_prefix)
     app.include_router(runtime_router, prefix=api_prefix)
     app.include_router(traces_router, prefix=api_prefix)
+    register_ee_routers(app, api_prefix=api_prefix)
 
     @app.get("/healthz")
     async def healthz():

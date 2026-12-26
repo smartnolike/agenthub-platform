@@ -43,9 +43,11 @@ import {
   subscribeTokenRefreshed,
 } from "./lib/api";
 import { LanguageSwitcher, useI18n } from "./lib/i18n";
+import { getEnterpriseNavItems } from "./lib/extensions";
 import { ThemeMode, ThemeSwitcher, useTheme } from "./lib/theme";
 
-type Tab = "dashboard" | "chat" | "agents" | "knowledge" | "skills" | "mcp" | "tools" | "models" | "traces" | "billing" | "vault" | "iam";
+type CoreTab = "dashboard" | "chat" | "agents" | "knowledge" | "skills" | "mcp" | "tools" | "models" | "traces" | "billing" | "vault" | "iam";
+type Tab = CoreTab | (string & {});
 
 export default function App() {
   const { t, tr, lang, setLang } = useI18n();
@@ -235,12 +237,19 @@ export default function App() {
     );
   }
 
+  const eeNavItems = getEnterpriseNavItems();
+  const eeByGroup = (group: "workspace" | "orchestration" | "governance") =>
+    eeNavItems
+      .filter((item) => item.group === group)
+      .map((item) => ({ id: item.id as Tab, label: item.label(tr), icon: item.icon }));
+
   const navGroups: { title: string; items: { id: Tab; label: string; icon: React.ReactNode }[] }[] = [
     {
       title: t("nav.group.workspace"),
       items: [
         { id: "dashboard", label: t("nav.dashboard"), icon: <LayoutDashboard className="w-4 h-4" /> },
         { id: "chat", label: t("nav.chat"), icon: <MessageSquare className="w-4 h-4" /> },
+        ...eeByGroup("workspace"),
       ],
     },
     {
@@ -252,6 +261,7 @@ export default function App() {
         { id: "mcp", label: t("nav.mcp"), icon: <Server className="w-4 h-4" /> },
         { id: "tools", label: t("nav.tools"), icon: <Wrench className="w-4 h-4" /> },
         { id: "models", label: t("nav.models"), icon: <Cpu className="w-4 h-4" /> },
+        ...eeByGroup("orchestration"),
       ],
     },
     {
@@ -261,6 +271,7 @@ export default function App() {
         { id: "billing", label: t("nav.billing"), icon: <CreditCard className="w-4 h-4" /> },
         { id: "vault", label: t("nav.vault"), icon: <Lock className="w-4 h-4" /> },
         { id: "iam", label: t("nav.iam"), icon: <Shield className="w-4 h-4" /> },
+        ...eeByGroup("governance"),
       ],
     },
   ];
@@ -548,6 +559,22 @@ export default function App() {
                   setTab("traces");
                 }}
               />
+            )}
+
+            {eeNavItems.map((item) =>
+              tab === item.id ? (
+                <React.Fragment key={`ee-${item.id}-${tenantId}`}>
+                  {item.render({
+                    tenantId,
+                    isPlatformAdmin: Boolean(me?.is_platform_admin),
+                    onInspectTrace: (traceId) => {
+                      setInspectTraceId(traceId);
+                      setTab("traces");
+                    },
+                    onNavigate: (nextTab) => setTab(nextTab),
+                  })}
+                </React.Fragment>
+              ) : null,
             )}
           </>
         )}
